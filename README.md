@@ -1,45 +1,30 @@
 # VRLauncher
 
-基于 **Magisk / KernelSU / Shizuku / Sui + VirtualDisplay + Google Cardboard OSS SDK** 的纯端侧 Android VR 桌面启动器（面向现代 Android 14–16，支持一加 Ace 3V / ColorOS 16 等设备）。
+基于 **Magisk / KernelSU / Shizuku / Sui + VirtualDisplay + Google Cardboard OSS SDK** 的纯端侧 Android VR 桌面启动器（适配 Android 14–16，支持一加 Ace 3V / ColorOS 16 等设备）。
 
 ## 核心特性
 
-- **多提权方案统一支持**：内置 `IVrPrivilegedService` AIDL 特权服务，自动支持 **Magisk / KernelSU**（`libsu` `RootService`）与 **Shizuku / Sui**（Shell 或 Root 模式 `UserService`）。
-- **真·多虚拟屏零拷贝渲染**：将每个第三方 App 启动到独立 `VirtualDisplay`（`ActivityOptions.setLaunchDisplayId` / `am start --display`），通过 Binder 零拷贝绑定到 OpenGL ES 3.0 `SurfaceTexture` 曲面巨幕。
-- **Google Cardboard OSS SDK**：原生集成 `googlevr/cardboard`（v1.36.0）C++ 头部 3DoF 追踪、视角回正、双眼畸变矫正与二维码眼镜参数导入，并支持 16 KB 页大小对齐。
-- **超限自动收纳与退出保活**：
-  - 设置可调最大同时运行应用数量；超限时自动将最久未使用的面板收纳进 **已打开应用切换器** 并暂停渲染，点选即可恢复。
-  - 仅在应用切换器里点击 **关闭回收** 时才释放虚拟屏并强制结束应用进程。
-  - 退出 VRLauncher 时自动释放所有 `VirtualDisplay`，但不关闭其中的第三方应用（系统将其移回主屏以便在应用外继续使用）。
-- **双入口设置**：长按桌面应用图标即可在普通 2D 屏幕进入设置，也可在 VR 空间内的设置面板动态调整（分辨率、DPI、Xbox A/B 键位、并发上限、滚动模式、视距/缩放/弧度、提权后端等）。
-- **通知与控制中心**：长按 `Start` 唤出，支持实时系统通知读取/清除与 Wi-Fi / 蓝牙 / 音量 / 扫码 / 退出快捷控制。
+- **内核级独占手柄接管（防焦点抢占）**：Root 模式下通过原生 C++ `evdev`（`EVIOCGRAB`）独占蓝牙 Xbox 手柄输入，第三方应用在虚拟屏拿到焦点时**永远不会抢走 VRLauncher 的手柄控制权**；退出或切到后台时自动释放 `EVIOCGRAB`。
+- **白色半透明毛玻璃 + 动态取色**：全套内置 VR 面板采用白色半透明磨砂底色，高亮与强调色默认读取 Android 12+ **Material You 系统动态取色**（也可在设置中切换自定义强调色）。
+- **常驻顶部状态栏 & 底部手柄提示条**：Tile 正上方常驻时间、电量、Wi-Fi、蓝牙、手柄接管状态与活跃应用数；正下方常驻随当前面板动态变化的手柄操作提示。
+- **缩略图卡片式应用切换器 & 置灰留轨**：
+  - 超过同时渲染上限的应用会**置灰暂停渲染并留在 Tile 轨道中**，使用 `LB` / `RB` 切回即自动恢复运行。
+  - 应用切换器采用 3 列缩略图卡片网格，支持十字键上下左右导航、确认键（默认 `B`）切换、**长按 `X`** 关闭并回收虚拟屏与进程。
+- **智能应用启动器**：默认竖屏启动（全局可切横/竖屏）；按 **`Y`** 唤出 26 字母表（支持英文与**中文拼音首字母**筛选）；按 **`X`** 打开单应用启动菜单，可单独指定横/竖屏与分辨率。
+- **VR 手柄软键盘（直连系统中文输入法）**：检测到虚拟屏应用拉起输入法时自动弹出，也可随时按 `Y`（在第三方应用内）或 `LS`（按下左摇杆）呼出/收起。通过向目标 `displayId` 注入物理键盘 `KeyEvent` 直接驱动手机原有的中文输入法（Gboard / 搜狗 / 微信输入法 / 小企鹅等），支持 `1`–`5` 数字键选候选词与空格上屏。
 
 ## Xbox 蓝牙手柄键位
 
 | 按键 | 功能 |
 |---|---|
-| `LB` / `RB` | 切换正前方聚焦的 VR 面板 |
-| 左摇杆 | 移动当前聚焦面板上的虚拟鼠标指针 |
-| `RT` | 点击 / 按住拖拽虚拟鼠标位置 |
-| 十字键 | 在当前应用或面板内进行焦点导航 |
+| `LB` / `RB` | 切换正前方聚焦面板（切回已置灰暂停的应用会自动恢复） |
+| 左摇杆 + `RT` | 移动虚拟鼠标指针并点击 / 按住拖拽 |
+| 十字键 | 在当前应用、切换器卡片或软键盘中四向导航 |
 | 右摇杆 | 上下/左右滚动（支持模拟手指滑动或原生滚轮） |
 | `RS`（按下右摇杆） | VR 视角回正 |
+| `LS`（按下左摇杆） | 随时呼出 / 收起 VR 软键盘 |
 | `A` / `B` | 默认 `A 返回`、`B 确认`（可在设置中切换为 `A 确认`、`B 返回`） |
-| `X` | 菜单 / 切换器 |
+| `Y` | 应用桌面：26 字母/拼音筛选；第三方应用中：呼出/收起软键盘 |
+| `X` | 应用桌面：当前应用分辨率与横竖屏菜单；应用切换器：**长按 X** 关闭回收应用 |
 | `Select` | 所有面板全景概览模式 |
-| `Start`（短按） | 返回应用列表主桌面 |
-| `Start`（长按 ≥0.5s） | 唤出 / 隐藏通知与控制中心 |
-
-## 构建方式
-
-### 1. GitHub Actions 自动编译（推荐）
-推送到 `main` 分支或手动触发 `Build VRLauncher APK` 工作流，CI 会自动编译 Google Cardboard OSS SDK v1.36.0 与 `VRLauncher-debug.apk` / `VRLauncher-release-unsigned.apk`，直接在 Actions 页面下载 Artifact 即可安装测试。
-
-### 2. 本地编译
-```bash
-# 1) 克隆并编译 Google Cardboard OSS SDK v1.36.0
-./scripts/build_cardboard_sdk.sh
-
-# 2) 编译 VRLauncher Debug APK
-gradle :app:assembleDebug
-```
+| `Start`（短按 / 长按） | 短按返回应用桌面；长按（≥0.5s）唤出通知与控制中心 |

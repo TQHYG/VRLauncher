@@ -15,20 +15,22 @@ import androidx.appcompat.app.AppCompatActivity
 import com.tqhyg.vrlauncher.data.PrivilegeBackend
 import com.tqhyg.vrlauncher.data.ScrollMode
 import com.tqhyg.vrlauncher.data.VrPreferences
+import com.tqhyg.vrlauncher.data.VrTheme
 import com.tqhyg.vrlauncher.vr.CardboardNative
 
 /**
  * 2D Settings Activity reachable via long-pressing the launcher icon shortcut or from Onboarding.
- * Mirrors all configurable settings available in the in-VR Settings panel.
  */
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var prefs: VrPreferences
+    private lateinit var vrTheme: VrTheme
     private var cardboardForQr: CardboardNative? = null
 
     private lateinit var tvResolution: TextView
     private lateinit var tvDpi: TextView
     private lateinit var tvMaxApps: TextView
+    private lateinit var tvAccent: TextView
     private lateinit var tvScrollMode: TextView
     private lateinit var tvPrivBackend: TextView
     private lateinit var tvDistance: TextView
@@ -39,6 +41,7 @@ class SettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = VrPreferences(this)
+        vrTheme = VrTheme(this, prefs)
         title = "VRLauncher 设置"
         buildUi()
     }
@@ -61,19 +64,26 @@ class SettingsActivity : AppCompatActivity() {
 
         root.addView(makeSection("虚拟屏渲染参数"))
 
-        // Resolution cycle
+        root.addView(Switch(this).apply {
+            text = "默认竖屏启动应用（推荐，关闭则默认横屏）"
+            setTextColor(Color.WHITE)
+            isChecked = prefs.virtualDisplayPortrait
+            setPadding(0, 10, 0, 16)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.virtualDisplayPortrait = checked
+                refreshLabels()
+            }
+        })
+
         tvResolution = makeLabel("")
         root.addView(tvResolution)
-        root.addView(makeButton("切换虚拟屏分辨率预设") {
-            val presets = VrPreferences.RESOLUTION_PRESETS
-            val idx = presets.indexOfFirst { it.first == prefs.virtualDisplayWidth && it.second == prefs.virtualDisplayHeight }
-            val next = presets[(idx + 1) % presets.size]
-            prefs.virtualDisplayWidth = next.first
-            prefs.virtualDisplayHeight = next.second
+        root.addView(makeButton("切换虚拟屏分辨率档位") {
+            val tiers = VrPreferences.RESOLUTION_TIERS
+            val idx = tiers.indexOfFirst { it.id == prefs.resolutionTierId }.let { if (it < 0) 1 else it }
+            prefs.resolutionTierId = tiers[(idx + 1) % tiers.size].id
             refreshLabels()
         })
 
-        // DPI cycle
         tvDpi = makeLabel("")
         root.addView(tvDpi)
         root.addView(makeButton("切换虚拟屏 DPI 预设") {
@@ -83,7 +93,6 @@ class SettingsActivity : AppCompatActivity() {
             refreshLabels()
         })
 
-        // Max active apps SeekBar (1..8)
         tvMaxApps = makeLabel("")
         root.addView(tvMaxApps)
         root.addView(SeekBar(this).apply {
@@ -95,9 +104,24 @@ class SettingsActivity : AppCompatActivity() {
             })
         })
 
+        root.addView(makeSection("视觉色调与主题强调色"))
+
+        tvAccent = makeLabel("")
+        root.addView(tvAccent)
+        root.addView(makeButton("切换主题强调色（系统动态取色 / 自定义预设）") {
+            if (prefs.useDynamicColor) {
+                prefs.useDynamicColor = false
+                prefs.customAccentIndex = 0
+            } else if (prefs.customAccentIndex >= VrPreferences.CUSTOM_ACCENTS.lastIndex) {
+                prefs.useDynamicColor = true
+            } else {
+                prefs.customAccentIndex = prefs.customAccentIndex + 1
+            }
+            refreshLabels()
+        })
+
         root.addView(makeSection("Xbox 手柄与输入设置"))
 
-        // Xbox A/B swap switch
         root.addView(Switch(this).apply {
             text = "A 返回 / B 确认（关闭则为标准 Xbox：A 确认 / B 返回）"
             setTextColor(Color.WHITE)
@@ -122,7 +146,7 @@ class SettingsActivity : AppCompatActivity() {
         tvSensitivity = makeLabel("")
         root.addView(tvSensitivity)
         root.addView(SeekBar(this).apply {
-            max = 22 // 0.3 .. 2.5
+            max = 22
             progress = ((prefs.cursorSensitivity - 0.3f) * 10f).toInt().coerceIn(0, 22)
             setOnSeekBarChangeListener(simpleSeekListener { p ->
                 prefs.cursorSensitivity = 0.3f + p / 10f
@@ -135,7 +159,7 @@ class SettingsActivity : AppCompatActivity() {
         tvDistance = makeLabel("")
         root.addView(tvDistance)
         root.addView(SeekBar(this).apply {
-            max = 33 // 1.2 .. 4.5
+            max = 33
             progress = ((prefs.panelDistance - 1.2f) * 10f).toInt().coerceIn(0, 33)
             setOnSeekBarChangeListener(simpleSeekListener { p ->
                 prefs.panelDistance = 1.2f + p / 10f
@@ -146,7 +170,7 @@ class SettingsActivity : AppCompatActivity() {
         tvScale = makeLabel("")
         root.addView(tvScale)
         root.addView(SeekBar(this).apply {
-            max = 12 // 0.6 .. 1.8
+            max = 12
             progress = ((prefs.panelScale - 0.6f) * 10f).toInt().coerceIn(0, 12)
             setOnSeekBarChangeListener(simpleSeekListener { p ->
                 prefs.panelScale = 0.6f + p / 10f
@@ -157,7 +181,7 @@ class SettingsActivity : AppCompatActivity() {
         tvCurvature = makeLabel("")
         root.addView(tvCurvature)
         root.addView(SeekBar(this).apply {
-            max = 16 // 0.00 .. 0.80
+            max = 16
             progress = (prefs.panelCurvature * 20f).toInt().coerceIn(0, 16)
             setOnSeekBarChangeListener(simpleSeekListener { p ->
                 prefs.panelCurvature = p / 20f
@@ -193,7 +217,7 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, "正在启动 VR 空间...", Toast.LENGTH_SHORT).show()
             finish()
         }.apply {
-            setBackgroundColor(Color.parseColor("#1E88E5"))
+            setBackgroundColor(vrTheme.accentColor)
             setTextColor(Color.WHITE)
         })
 
@@ -202,9 +226,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshLabels() {
-        tvResolution.text = "虚拟屏分辨率：${prefs.virtualDisplayWidth} x ${prefs.virtualDisplayHeight}"
+        val orientStr = if (prefs.virtualDisplayPortrait) "竖屏" else "横屏"
+        tvResolution.text = "当前虚拟屏分辨率：${prefs.virtualDisplayWidth} x ${prefs.virtualDisplayHeight} ($orientStr)"
         tvDpi.text = "虚拟屏 DPI：${prefs.virtualDisplayDpi} dpi"
-        tvMaxApps.text = "同时运行应用数量上限：${prefs.maxActiveApps} 个（超出后自动收纳至应用切换器）"
+        tvMaxApps.text = "同时渲染应用数量上限：${prefs.maxActiveApps} 个（超出后置灰保留在 Tile 中，切回自动恢复）"
+        tvAccent.text = "当前强调色：${vrTheme.accentLabel}"
         tvScrollMode.text = "右摇杆滚动模式：${prefs.scrollMode.label}"
         tvSensitivity.text = String.format("左摇杆虚拟鼠标灵敏度：%.1fx", prefs.cursorSensitivity)
         tvDistance.text = String.format("VR 面板视距：%.1f m", prefs.panelDistance)

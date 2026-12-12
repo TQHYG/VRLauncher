@@ -16,6 +16,8 @@ import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
@@ -27,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap
 class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedService.Stub() {
 
     private val virtualDisplays = ConcurrentHashMap<Int, VirtualDisplay>()
+    private val evdevGrabber = EvdevGamepadGrabber()
 
     private var cachedInputManager: Any? = null
     private var cachedInjectMethod: Method? = null
@@ -107,12 +110,10 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
 
     override fun launchAppOnDisplay(packageName: String, activityName: String, displayId: Int): Boolean {
         val componentArg = "$packageName/$activityName"
-        // Primary: `am start` with `--display` works consistently on Android 14-16 & ColorOS 16.
         val cmd = "am start --display $displayId -n $componentArg -f 0x10200000"
         if (execShell(cmd)) {
             return true
         }
-        // Fallback: ActivityOptions.setLaunchDisplayId via Context.
         return try {
             val ctx = resolveContext() ?: return false
             val intent = Intent(Intent.ACTION_MAIN).apply {
@@ -173,6 +174,15 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
     }
 
     override fun injectKeyEvent(displayId: Int, keyCode: Int, action: Int): Boolean {
+        return injectKeyEventWithMeta(displayId, keyCode, action, 0)
+    }
+
+    override fun injectKeyEventWithMeta(
+        displayId: Int,
+        keyCode: Int,
+        action: Int,
+        metaState: Int
+    ): Boolean {
         val now = SystemClock.uptimeMillis()
         val event = KeyEvent(
             now,
@@ -180,7 +190,7 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
             action,
             keyCode,
             0,
-            0,
+            metaState,
             -1,
             0,
             KeyEvent.FLAG_FROM_SYSTEM,
@@ -230,6 +240,30 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
         }
     }
 
+    override fun startGamepadGrab(callback: IGamepadCallback?): Boolean {
+        if (callback == null) return false
+        return evdevGrabber.start(callback)
+    }
+
+    override fun stopGamepadGrab() {
+        evdevGrabber.stop()
+    }
+
+    override fun isImeVisible(): Boolean {
+        val out = execShellOutput("dumpsys input_method | grep -m 1 mInputShown")
+        return out.contains("mInputShown=true")
+    }
+
+    override fun isWifiEnabled(): Boolean {
+        val out = execShellOutput("settings get global wifi_on").trim()
+        return out == "1" || out == "2"
+    }
+
+    override fun isBluetoothEnabled(): Boolean {
+        val out = execShellOutput("settings get global bluetooth_on").trim()
+        return out == "1"
+    }
+
     override fun setWifiEnabled(enabled: Boolean): Boolean =
         execShell("svc wifi ${if (enabled) "enable" else "disable"}")
 
@@ -252,6 +286,7 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
     }
 
     override fun destroy() {
+        evdevGrabber.stop()
         releaseAllVirtualDisplaysKeepApps()
     }
 
@@ -276,7 +311,6 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
             }.getOrNull()
         }
 
-        // Android 14+ moved injectInputEvent to android.hardware.input.InputManagerGlobal
         val candidateClasses = if (Build.VERSION.SDK_INT >= 34) {
             listOf("android.hardware.input.InputManagerGlobal", "android.hardware.input.InputManager")
         } else {
@@ -296,7 +330,6 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
                 cachedInjectMethod = method
                 return
             } catch (_: Throwable) {
-                // Try next class
             }
         }
     }
@@ -316,11 +349,22 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
     private fun execShell(command: String): Boolean {
         return try {
             val process = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
-            val exitCode = process.waitFor()
-            exitCode == 0
+            process.waitFor() == 0
         } catch (t: Throwable) {
             Log.e(TAG, "Shell command failed: $command", t)
             false
+        }
+    }
+
+    private fun execShellOutput(command: String): String {
+        return try {
+            val process = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
+            val reader = BufferedReader(InputStreamReader(process.inputStream))
+            val text = reader.readText()
+            process.waitFor()
+            text
+        } catch (_: Throwable) {
+            ""
         }
     }
 

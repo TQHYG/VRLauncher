@@ -7,15 +7,22 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.icu.text.Transliterator
 
 data class AppInfo(
     val label: String,
     val packageName: String,
     val activityName: String,
-    val icon: Bitmap?
+    val icon: Bitmap?,
+    val initialLetter: Char
 )
 
 object AppRepository {
+
+    private val hanToLatin: Transliterator? by lazy {
+        runCatching { Transliterator.getInstance("Han-Latin; Latin-ASCII") }.getOrNull()
+    }
+
     fun loadLaunchableApps(context: Context): List<AppInfo> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN, null).apply {
@@ -31,11 +38,28 @@ object AppRepository {
                     label = label,
                     packageName = info.activityInfo.packageName,
                     activityName = info.activityInfo.name,
-                    icon = iconBitmap
+                    icon = iconBitmap,
+                    initialLetter = computeInitialLetter(label)
                 )
             }
             .distinctBy { it.packageName }
-            .sortedBy { it.label.lowercase() }
+            .sortedWith(compareBy<AppInfo> { if (it.initialLetter == '#') 1 else 0 }
+                .thenBy { it.initialLetter }
+                .thenBy { it.label.lowercase() })
+    }
+
+    private fun computeInitialLetter(label: String): Char {
+        val trimmed = label.trim()
+        if (trimmed.isEmpty()) return '#'
+        val firstChar = trimmed[0]
+        if (firstChar in 'A'..'Z') return firstChar
+        if (firstChar in 'a'..'z') return firstChar.uppercaseChar()
+
+        val transliterated = runCatching {
+            hanToLatin?.transliterate(trimmed.substring(0, 1))
+        }.getOrNull().orEmpty().trim()
+        val latin = transliterated.firstOrNull { it in 'A'..'Z' || it in 'a'..'z' }
+        return latin?.uppercaseChar() ?: '#'
     }
 
     private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {

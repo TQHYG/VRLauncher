@@ -9,11 +9,15 @@ enum class PanelType {
     APP_SWITCHER,
     THIRD_PARTY_APP,
     SETTINGS,
-    CONTROL_CENTER
+    CONTROL_CENTER,
+    TOP_STATUS_BAR,
+    BOTTOM_HINT_BAR,
+    SOFT_KEYBOARD
 }
 
 /**
- * Represents a single 3D curved panel in VR space backed by an OpenGL ES external SurfaceTexture.
+ * Represents a single 3D curved panel or floating HUD strip in VR space
+ * backed by an OpenGL ES external SurfaceTexture.
  */
 class VrPanel(
     val id: String,
@@ -30,10 +34,14 @@ class VrPanel(
     /** Assigned VirtualDisplay ID for THIRD_PARTY_APP panels (-1 for built-in Canvas panels). */
     var displayId: Int = -1
 
-    /** True when this 3rd-party app exceeded maxActiveApps and is parked in App Switcher (paused rendering). */
+    /**
+     * True when this 3rd-party app exceeded maxActiveApps:
+     * it STAYS in the tile arc, pauses texture updates, and renders desaturated/grayed out,
+     * resuming automatically when focused again via LB/RB or App Switcher!
+     */
     var isParked: Boolean = false
 
-    /** Last timestamp this panel was focused or interacted with (for LRU parking). */
+    /** Last timestamp this panel was focused or interacted with (for LRU pausing). */
     var lastUsedMs: Long = System.currentTimeMillis()
 
     /** Virtual mouse cursor position normalized in [0f, 1f] (0,0 = top-left, 1,1 = bottom-right). */

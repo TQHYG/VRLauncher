@@ -14,8 +14,8 @@ import kotlin.math.sin
 
 /**
  * OpenGL ES 3.0 stereo VR renderer powered by Google Cardboard OSS SDK.
- * Renders a 3D starfield and all curved zero-copy SurfaceTexture panels into left/right eye FBOs,
- * then hands them to CardboardDistortionRenderer for lens distortion output.
+ * Renders 3D starfield, translucent frosted UI & VirtualDisplay curved panels,
+ * grayed-out paused tiles, persistent Top Status Bar, Bottom Hint Bar, and floating Soft Keyboard.
  */
 class VrSceneRenderer(
     private val cardboard: CardboardNative,
@@ -29,22 +29,21 @@ class VrSceneRenderer(
     private var eyeWidth = 960
     private var eyeHeight = 1080
 
-    // Left & Right eye FBOs (GL_TEXTURE_2D) for Cardboard distortion renderer
     private val eyeFbos = IntArray(2)
     private val eyeTextures = IntArray(2)
     private val eyeDepthRbs = IntArray(2)
 
-    // Shaders
     private var starProgram = 0
     private var panelProgram = 0
 
-    // Meshes
     private lateinit var starfield: StarfieldMesh
     private var lastCurvature = -1f
     private var cachedLandscapeMesh: CurvedPanelMesh? = null
     private var cachedPortraitMesh: CurvedPanelMesh? = null
+    private var cachedTopBarMesh: CurvedPanelMesh? = null
+    private var cachedBottomBarMesh: CurvedPanelMesh? = null
+    private var cachedKeyboardMesh: CurvedPanelMesh? = null
 
-    // Reusable matrices
     private val headPos = FloatArray(3)
     private val headQuat = FloatArray(4)
     private val headRotMat = FloatArray(16)
@@ -84,9 +83,9 @@ class VrSceneRenderer(
         val dtSec = ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
         lastFrameNs = nowNs
 
-        // 1. Update input, panel GL surfaces, Canvas redraws, and smooth animations
         inputController.tick(dtSec)
         panelManager.processGlInitializations()
+        panelManager.pollSystemStatusIfNeeded()
         panelManager.redrawDirtyBuiltinPanels()
         panelManager.stepAnimations(dtSec)
 
@@ -94,16 +93,22 @@ class VrSceneRenderer(
         for (panel in visiblePanels) {
             panel.updateTextureIfReady()
         }
+        panelManager.topStatusBarPanel.updateTextureIfReady()
+        panelManager.bottomHintBarPanel.updateTextureIfReady()
+        if (panelManager.showSoftKeyboard) {
+            panelManager.softKeyboardPanel.updateTextureIfReady()
+        }
 
-        // Rebuild curved meshes if user adjusted curvature in Settings
         val curvature = prefs.panelCurvature
         if (curvature != lastCurvature || cachedLandscapeMesh == null) {
             lastCurvature = curvature
-            cachedLandscapeMesh = CurvedPanelMesh(width = 1.76f, height = 0.99f, curvature = curvature)
-            cachedPortraitMesh = CurvedPanelMesh(width = 0.92f, height = 1.64f, curvature = curvature * 0.6f)
+            cachedLandscapeMesh = CurvedPanelMesh(width = 1.72f, height = 0.97f, curvature = curvature)
+            cachedPortraitMesh = CurvedPanelMesh(width = 0.84f, height = 1.49f, curvature = curvature * 0.55f)
+            cachedTopBarMesh = CurvedPanelMesh(width = 1.48f, height = 0.12f, curvature = curvature * 0.45f)
+            cachedBottomBarMesh = CurvedPanelMesh(width = 1.62f, height = 0.11f, curvature = curvature * 0.45f)
+            cachedKeyboardMesh = CurvedPanelMesh(width = 1.42f, height = 0.55f, curvature = curvature * 0.4f)
         }
 
-        // 2. Get 3DoF head pose from Google Cardboard HeadTracker
         if (cardboard.getHeadPose(headPos, headQuat)) {
             GlUtils.quaternionToRotationMatrix(headQuat, headRotMat)
             Matrix.setIdentityM(headViewMat, 0)
@@ -112,7 +117,8 @@ class VrSceneRenderer(
             Matrix.setIdentityM(headViewMat, 0)
         }
 
-        // 3. Render Left Eye (0) and Right Eye (1) into their respective FBOs
+        val accentRgb = panelManager.theme.getAccentGlRgb()
+
         for (eye in 0..1) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, eyeFbos[eye])
             GLES30.glViewport(0, 0, eyeWidth, eyeHeight)
@@ -126,10 +132,10 @@ class VrSceneRenderer(
             Matrix.multiplyMM(eyeViewMat, 0, eyeFromHeadMat, 0, headViewMat, 0)
 
             drawStarfield(eyeViewMat, projMat)
-            drawPanels(visiblePanels, eyeViewMat, projMat)
+            drawTiledPanels(visiblePanels, eyeViewMat, projMat, accentRgb)
+            drawPersistentHudAndKeyboard(eyeViewMat, projMat, accentRgb)
         }
 
-        // 4. Submit both eye textures to Cardboard OSS DistortionRenderer
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         cardboard.renderEyeToDisplay(eyeTextures[0], eyeTextures[1])
@@ -141,8 +147,7 @@ class VrSceneRenderer(
         GLES30.glDepthMask(false)
 
         Matrix.multiplyMM(mvpMat, 0, projMat, 0, viewMat, 0)
-        val uMvp = GLES30.glGetUniformLocation(starProgram, "uMvp")
-        GLES30.glUniformMatrix4fv(uMvp, 1, false, mvpMat, 0)
+        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(starProgram, "uMvp"), 1, false, mvpMat, 0)
 
         val aPos = GLES30.glGetAttribLocation(starProgram, "aPos")
         val aColor = GLES30.glGetAttribLocation(starProgram, "aColor")
@@ -150,10 +155,8 @@ class VrSceneRenderer(
 
         GLES30.glEnableVertexAttribArray(aPos)
         GLES30.glVertexAttribPointer(aPos, 3, GLES30.GL_FLOAT, false, 0, starfield.vertexBuffer)
-
         GLES30.glEnableVertexAttribArray(aColor)
         GLES30.glVertexAttribPointer(aColor, 4, GLES30.GL_FLOAT, false, 0, starfield.colorBuffer)
-
         GLES30.glEnableVertexAttribArray(aSize)
         GLES30.glVertexAttribPointer(aSize, 1, GLES30.GL_FLOAT, false, 0, starfield.sizeBuffer)
 
@@ -165,23 +168,16 @@ class VrSceneRenderer(
         GLES30.glDepthMask(true)
     }
 
-    private fun drawPanels(panels: List<VrPanel>, viewMat: FloatArray, projMat: FloatArray) {
-        GLES30.glUseProgram(panelProgram)
-
-        val uMvp = GLES30.glGetUniformLocation(panelProgram, "uMvp")
-        val uTexMat = GLES30.glGetUniformLocation(panelProgram, "uTexMat")
-        val uFocused = GLES30.glGetUniformLocation(panelProgram, "uFocused")
-        val uCursor = GLES30.glGetUniformLocation(panelProgram, "uCursor")
-        val uCursorPressed = GLES30.glGetUniformLocation(panelProgram, "uCursorPressed")
-        val uTex = GLES30.glGetUniformLocation(panelProgram, "uTex")
-
-        val aPos = GLES30.glGetAttribLocation(panelProgram, "aPos")
-        val aUv = GLES30.glGetAttribLocation(panelProgram, "aUv")
-
+    private fun drawTiledPanels(
+        panels: List<VrPanel>,
+        viewMat: FloatArray,
+        projMat: FloatArray,
+        accentRgb: FloatArray
+    ) {
         val baseDist = if (panelManager.overviewMode) prefs.panelDistance * 1.35f else prefs.panelDistance
         val baseScale = prefs.panelScale
         val focusedId = panelManager.focusedPanelId
-        val rtPressed = if (inputController.isRtPressed) 1f else 0f
+        val kbActive = panelManager.showSoftKeyboard
 
         for (panel in panels) {
             if (panel.glTextureId == 0) continue
@@ -203,36 +199,140 @@ class VrSceneRenderer(
             val s = baseScale * panel.currentScale
             Matrix.scaleM(modelMat, 0, s, s, s)
 
-            Matrix.multiplyMM(mvMat, 0, viewMat, 0, modelMat, 0)
-            Matrix.multiplyMM(mvpMat, 0, projMat, 0, mvMat, 0)
-
-            GLES30.glUniformMatrix4fv(uMvp, 1, false, mvpMat, 0)
-            GLES30.glUniformMatrix4fv(uTexMat, 1, false, panel.texMatrix, 0)
-            GLES30.glUniform1f(uFocused, if (isFocused) 1.0f else 0.0f)
-            // Note: panel.cursorV is top-down [0..1]; shader UV v is bottom-up [0..1]
-            GLES30.glUniform2f(uCursor, panel.cursorU, 1.0f - panel.cursorV)
-            GLES30.glUniform1f(uCursorPressed, if (isFocused) rtPressed else 0f)
-
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, panel.glTextureId)
-            GLES30.glUniform1i(uTex, 0)
-
-            GLES30.glEnableVertexAttribArray(aPos)
-            GLES30.glVertexAttribPointer(aPos, 3, GLES30.GL_FLOAT, false, 0, mesh.vertexBuffer)
-
-            GLES30.glEnableVertexAttribArray(aUv)
-            GLES30.glVertexAttribPointer(aUv, 2, GLES30.GL_FLOAT, false, 0, mesh.uvBuffer)
-
-            GLES30.glDrawElements(
-                GLES30.GL_TRIANGLES,
-                mesh.indexCount,
-                GLES30.GL_UNSIGNED_SHORT,
-                mesh.indexBuffer
+            drawSinglePanelMesh(
+                panel = panel,
+                mesh = mesh,
+                viewMat = viewMat,
+                projMat = projMat,
+                isFocused = isFocused && !kbActive,
+                showCursor = isFocused && !kbActive,
+                isPaused = panel.isParked,
+                accentRgb = accentRgb
             )
-
-            GLES30.glDisableVertexAttribArray(aPos)
-            GLES30.glDisableVertexAttribArray(aUv)
         }
+    }
+
+    private fun drawPersistentHudAndKeyboard(
+        viewMat: FloatArray,
+        projMat: FloatArray,
+        accentRgb: FloatArray
+    ) {
+        val baseDist = prefs.panelDistance * 0.92f
+        val baseScale = prefs.panelScale
+        val focused = panelManager.getFocusedPanel()
+        val topOffsetY = if (focused.aspectRatio < 1.0f) 0.86f * baseScale else 0.64f * baseScale
+        val bottomOffsetY = if (focused.aspectRatio < 1.0f) -0.85f * baseScale else -0.63f * baseScale
+
+        // 1. Persistent Top Status Bar (above front-center tile)
+        if (panelManager.topStatusBarPanel.glTextureId != 0) {
+            Matrix.setIdentityM(modelMat, 0)
+            Matrix.translateM(modelMat, 0, 0f, topOffsetY, -baseDist)
+            Matrix.rotateM(modelMat, 0, 8f, 1f, 0f, 0f)
+            Matrix.scaleM(modelMat, 0, baseScale, baseScale, baseScale)
+            drawSinglePanelMesh(
+                panel = panelManager.topStatusBarPanel,
+                mesh = cachedTopBarMesh!!,
+                viewMat = viewMat,
+                projMat = projMat,
+                isFocused = false,
+                showCursor = false,
+                isPaused = false,
+                accentRgb = accentRgb
+            )
+        }
+
+        // 2. Persistent Bottom Gamepad Hint Bar (below front-center tile)
+        if (panelManager.bottomHintBarPanel.glTextureId != 0) {
+            Matrix.setIdentityM(modelMat, 0)
+            Matrix.translateM(modelMat, 0, 0f, bottomOffsetY, -baseDist)
+            Matrix.rotateM(modelMat, 0, -10f, 1f, 0f, 0f)
+            Matrix.scaleM(modelMat, 0, baseScale, baseScale, baseScale)
+            drawSinglePanelMesh(
+                panel = panelManager.bottomHintBarPanel,
+                mesh = cachedBottomBarMesh!!,
+                viewMat = viewMat,
+                projMat = projMat,
+                isFocused = false,
+                showCursor = false,
+                isPaused = false,
+                accentRgb = accentRgb
+            )
+        }
+
+        // 3. Floating VR Soft Keyboard (in front of lower half of center tile when active)
+        if (panelManager.showSoftKeyboard && panelManager.softKeyboardPanel.glTextureId != 0) {
+            Matrix.setIdentityM(modelMat, 0)
+            Matrix.translateM(modelMat, 0, 0f, -0.44f * baseScale, -(baseDist * 0.80f))
+            Matrix.rotateM(modelMat, 0, -18f, 1f, 0f, 0f)
+            Matrix.scaleM(modelMat, 0, baseScale, baseScale, baseScale)
+            drawSinglePanelMesh(
+                panel = panelManager.softKeyboardPanel,
+                mesh = cachedKeyboardMesh!!,
+                viewMat = viewMat,
+                projMat = projMat,
+                isFocused = true,
+                showCursor = true,
+                isPaused = false,
+                accentRgb = accentRgb
+            )
+        }
+    }
+
+    private fun drawSinglePanelMesh(
+        panel: VrPanel,
+        mesh: CurvedPanelMesh,
+        viewMat: FloatArray,
+        projMat: FloatArray,
+        isFocused: Boolean,
+        showCursor: Boolean,
+        isPaused: Boolean,
+        accentRgb: FloatArray
+    ) {
+        GLES30.glUseProgram(panelProgram)
+
+        Matrix.multiplyMM(mvMat, 0, viewMat, 0, modelMat, 0)
+        Matrix.multiplyMM(mvpMat, 0, projMat, 0, mvMat, 0)
+
+        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(panelProgram, "uMvp"), 1, false, mvpMat, 0)
+        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(panelProgram, "uTexMat"), 1, false, panel.texMatrix, 0)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(panelProgram, "uFocused"), if (isFocused) 1.0f else 0.0f)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(panelProgram, "uShowCursor"), if (showCursor) 1.0f else 0.0f)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(panelProgram, "uPaused"), if (isPaused) 1.0f else 0.0f)
+        GLES30.glUniform3f(
+            GLES30.glGetUniformLocation(panelProgram, "uAccent"),
+            accentRgb[0], accentRgb[1], accentRgb[2]
+        )
+        GLES30.glUniform2f(
+            GLES30.glGetUniformLocation(panelProgram, "uCursor"),
+            panel.cursorU,
+            1.0f - panel.cursorV
+        )
+        GLES30.glUniform1f(
+            GLES30.glGetUniformLocation(panelProgram, "uCursorPressed"),
+            if (showCursor && inputController.isRtPressed) 1.0f else 0.0f
+        )
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, panel.glTextureId)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(panelProgram, "uTex"), 0)
+
+        val aPos = GLES30.glGetAttribLocation(panelProgram, "aPos")
+        val aUv = GLES30.glGetAttribLocation(panelProgram, "aUv")
+
+        GLES30.glEnableVertexAttribArray(aPos)
+        GLES30.glVertexAttribPointer(aPos, 3, GLES30.GL_FLOAT, false, 0, mesh.vertexBuffer)
+        GLES30.glEnableVertexAttribArray(aUv)
+        GLES30.glVertexAttribPointer(aUv, 2, GLES30.GL_FLOAT, false, 0, mesh.uvBuffer)
+
+        GLES30.glDrawElements(
+            GLES30.GL_TRIANGLES,
+            mesh.indexCount,
+            GLES30.GL_UNSIGNED_SHORT,
+            mesh.indexBuffer
+        )
+
+        GLES30.glDisableVertexAttribArray(aPos)
+        GLES30.glDisableVertexAttribArray(aUv)
     }
 
     private fun setupEyeFbos(width: Int, height: Int) {
@@ -318,6 +418,9 @@ class VrSceneRenderer(
             precision mediump float;
             uniform samplerExternalOES uTex;
             uniform float uFocused;
+            uniform float uShowCursor;
+            uniform float uPaused;
+            uniform vec3 uAccent;
             uniform vec2 uCursor;
             uniform float uCursorPressed;
             in vec2 vTexUv;
@@ -325,28 +428,36 @@ class VrSceneRenderer(
             out vec4 fragColor;
             void main() {
                 vec4 col = texture(uTex, vTexUv);
-                // Slightly dim unfocused panels for depth hierarchy
-                col.rgb *= mix(0.76, 1.0, uFocused);
+                if (col.a < 0.02) discard;
 
-                // Focused cyan border glow
+                // Desaturate and dim paused/parked app tiles
+                if (uPaused > 0.5) {
+                    float luma = dot(col.rgb, vec3(0.299, 0.587, 0.114));
+                    col.rgb = mix(vec3(luma), col.rgb, 0.18) * 0.65;
+                } else {
+                    col.rgb *= mix(0.84, 1.0, uFocused);
+                }
+
+                // Dynamic Material You / custom accent border on focused panel
                 if (uFocused > 0.5) {
                     float edge = min(min(vRawUv.x, 1.0 - vRawUv.x), min(vRawUv.y, 1.0 - vRawUv.y));
-                    if (edge < 0.008) {
-                        col.rgb = mix(col.rgb, vec3(0.39, 0.71, 0.96), 0.85);
-                    }
-                    // Virtual mouse cursor dot on focused panel
-                    vec2 diff = (vRawUv - uCursor) * vec2(1.777, 1.0);
-                    float d = length(diff);
-                    if (d < 0.022) {
-                        vec3 cursorCol = mix(vec3(1.0, 1.0, 1.0), vec3(0.25, 0.95, 0.85), uCursorPressed);
-                        if (d > 0.015) {
-                            col.rgb = vec3(0.05, 0.1, 0.18);
-                        } else {
-                            col.rgb = cursorCol;
-                        }
+                    if (edge < 0.009) {
+                        col.rgb = mix(col.rgb, uAccent, 0.92);
+                        col.a = max(col.a, 0.95);
                     }
                 }
-                fragColor = vec4(col.rgb, 1.0);
+
+                // Virtual mouse cursor dot on focused panel or Soft Keyboard
+                if (uShowCursor > 0.5) {
+                    vec2 diff = (vRawUv - uCursor) * vec2(1.5, 1.0);
+                    float d = length(diff);
+                    if (d < 0.024) {
+                        vec3 cursorCol = mix(vec3(1.0, 1.0, 1.0), uAccent, uCursorPressed);
+                        col.rgb = (d > 0.015) ? uAccent : cursorCol;
+                        col.a = 1.0;
+                    }
+                }
+                fragColor = col;
             }
         """
     }

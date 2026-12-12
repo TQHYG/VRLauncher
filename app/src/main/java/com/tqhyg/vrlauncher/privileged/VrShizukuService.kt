@@ -3,10 +3,6 @@ package com.tqhyg.vrlauncher.privileged
 import android.content.Context
 import androidx.annotation.Keep
 
-/**
- * Shizuku / Sui UserService entry point.
- * Shizuku API v13 invokes the Context constructor when available.
- */
 @Keep
 class VrShizukuService : IVrPrivilegedService.Stub {
 
@@ -38,9 +34,20 @@ class VrShizukuService : IVrPrivilegedService.Stub {
     override fun injectKeyEvent(displayId: Int, keyCode: Int, action: Int): Boolean =
         impl.injectKeyEvent(displayId, keyCode, action)
 
+    override fun injectKeyEventWithMeta(displayId: Int, keyCode: Int, action: Int, metaState: Int): Boolean =
+        impl.injectKeyEventWithMeta(displayId, keyCode, action, metaState)
+
     override fun injectScrollEvent(displayId: Int, x: Float, y: Float, vScroll: Float, hScroll: Float): Boolean =
         impl.injectScrollEvent(displayId, x, y, vScroll, hScroll)
 
+    override fun startGamepadGrab(callback: IGamepadCallback?): Boolean =
+        impl.startGamepadGrab(callback)
+
+    override fun stopGamepadGrab() = impl.stopGamepadGrab()
+
+    override fun isImeVisible(): Boolean = impl.isImeVisible()
+    override fun isWifiEnabled(): Boolean = impl.isWifiEnabled()
+    override fun isBluetoothEnabled(): Boolean = impl.isBluetoothEnabled()
     override fun setWifiEnabled(enabled: Boolean): Boolean = impl.setWifiEnabled(enabled)
     override fun setBluetoothEnabled(enabled: Boolean): Boolean = impl.setBluetoothEnabled(enabled)
     override fun setBrightness(level0To255: Int): Boolean = impl.setBrightness(level0To255)
