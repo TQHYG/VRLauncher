@@ -85,11 +85,6 @@
             </intent-filter>
         </service>
 
-        <!-- libsu RootService (Magisk / KernelSU) -->
-        <service
-            android:name=".privileged.VrRootService"
-            android:exported="false" />
-
         <!-- Shizuku Provider -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
