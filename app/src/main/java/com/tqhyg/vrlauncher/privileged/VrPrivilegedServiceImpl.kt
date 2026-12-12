@@ -58,10 +58,13 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
                 VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
                 VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT
 
+        // Do NOT set VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP (1 << 11):
+        // Putting virtual displays in a separate DisplayGroup leaves them in STATE_OFF (mCurrentLayerStack=-1)
+        // on Android 14-16 / ColorOS 16, causing SurfaceFlinger to never composite frames (black screen).
+        // Keeping them in Display Group 0 inherits Display 0's STATE_ON automatically.
         val fullTrustedFlags =
             baseFlags or
                 VIRTUAL_DISPLAY_FLAG_TRUSTED or
-                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP or
                 VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
 
         val flagAttempts = listOf(

@@ -306,6 +306,11 @@ class VrSceneRenderer(
             accentRgb[0], accentRgb[1], accentRgb[2]
         )
         GLES30.glUniform2f(
+            GLES30.glGetUniformLocation(panelProgram, "uPanelSize"),
+            mesh.width,
+            mesh.height
+        )
+        GLES30.glUniform2f(
             GLES30.glGetUniformLocation(panelProgram, "uCursor"),
             panel.cursorU,
             1.0f - panel.cursorV
@@ -425,6 +430,7 @@ class VrSceneRenderer(
             uniform float uPaused;
             uniform float uOpaque;
             uniform vec3 uAccent;
+            uniform vec2 uPanelSize;
             uniform vec2 uCursor;
             uniform float uCursorPressed;
             in vec2 vTexUv;
@@ -448,22 +454,23 @@ class VrSceneRenderer(
                     col.rgb *= mix(0.84, 1.0, uFocused);
                 }
 
-                // Dynamic Material You / custom accent border on focused panel
+                // Uniform-thickness accent border in physical meters on focused panel
                 if (uFocused > 0.5) {
-                    float edge = min(min(vRawUv.x, 1.0 - vRawUv.x), min(vRawUv.y, 1.0 - vRawUv.y));
-                    if (edge < 0.009) {
+                    float edgeX = min(vRawUv.x, 1.0 - vRawUv.x) * uPanelSize.x;
+                    float edgeY = min(vRawUv.y, 1.0 - vRawUv.y) * uPanelSize.y;
+                    if (min(edgeX, edgeY) < 0.011) {
                         col.rgb = mix(col.rgb, uAccent, 0.92);
                         col.a = max(col.a, 0.95);
                     }
                 }
 
-                // Virtual mouse cursor dot on focused panel or Soft Keyboard
+                // Aspect-correct circular virtual mouse cursor in physical meters (never stretched on portrait!)
                 if (uShowCursor > 0.5) {
-                    vec2 diff = (vRawUv - uCursor) * vec2(1.5, 1.0);
-                    float d = length(diff);
-                    if (d < 0.024) {
+                    vec2 diffMeters = (vRawUv - uCursor) * uPanelSize;
+                    float d = length(diffMeters);
+                    if (d < 0.022) {
                         vec3 cursorCol = mix(vec3(1.0, 1.0, 1.0), uAccent, uCursorPressed);
-                        col.rgb = (d > 0.015) ? uAccent : cursorCol;
+                        col.rgb = (d > 0.014) ? uAccent : cursorCol;
                         col.a = 1.0;
                     }
                 }
