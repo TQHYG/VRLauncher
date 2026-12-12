@@ -1,6 +1,8 @@
 package com.tqhyg.vrlauncher.vr
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
@@ -16,10 +18,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.hypot
 
 /**
- * Coordinates all VR panels, persistent Top Status Bar, Bottom Gamepad Hint Bar,
- * Soft Keyboard overlay, paused-in-place tiles, Overview mode, and safe VirtualDisplay cleanup.
+ * Coordinates all VR panels, 3D card flip (App Launcher <-> Settings),
+ * LT Radial Wheel, persistent flying HUD bars, Soft Keyboard, auto-rotation polling,
+ * and safe VirtualDisplay lifecycle.
  */
 class PanelManager(
     private val context: Context,
@@ -38,10 +44,11 @@ class PanelManager(
     val settingsPanel = VrPanel("builtin_settings", PanelType.SETTINGS, "设置", 1280, 720)
     val controlCenterPanel = VrPanel("builtin_control_center", PanelType.CONTROL_CENTER, "控制中心", 1280, 720)
 
-    // Persistent floating HUD bars & Soft Keyboard
-    val topStatusBarPanel = VrPanel("hud_top_status", PanelType.TOP_STATUS_BAR, "状态栏", 1280, 100)
-    val bottomHintBarPanel = VrPanel("hud_bottom_hint", PanelType.BOTTOM_HINT_BAR, "操作提示", 1280, 88)
+    // Persistent floating HUD bars, Soft Keyboard & LT Radial Wheel
+    val topStatusBarPanel = VrPanel("hud_top_status", PanelType.TOP_STATUS_BAR, "状态栏", 1280, 104)
+    val bottomHintBarPanel = VrPanel("hud_bottom_hint", PanelType.BOTTOM_HINT_BAR, "操作提示", 1280, 92)
     val softKeyboardPanel = VrPanel("hud_soft_keyboard", PanelType.SOFT_KEYBOARD, "软键盘", 1280, 500)
+    val radialWheelPanel = VrPanel("hud_radial_wheel", PanelType.RADIAL_WHEEL, "快捷轮盘", 900, 900)
 
     /** All 3rd-party app panels (both active and paused/grayed-out stay in the tile arc!). */
     val thirdPartyPanels = CopyOnWriteArrayList<VrPanel>()
@@ -58,11 +65,23 @@ class PanelManager(
         private set
 
     @Volatile
+    var isAppListFlippedToSettings: Boolean = false
+        private set
+
+    @Volatile
     var showControlCenter: Boolean = false
         private set
 
     @Volatile
     var showSoftKeyboard: Boolean = false
+        private set
+
+    @Volatile
+    var showRadialWheel: Boolean = false
+        private set
+
+    @Volatile
+    var radialWheelSelectedIndex: Int = -1
         private set
 
     @Volatile
@@ -86,9 +105,12 @@ class PanelManager(
     @Volatile
     var btOn: Boolean = true
 
+    @Volatile
+    var vpnOn: Boolean = false
+
     private var lastStatusPollMs: Long = 0L
-    private var lastImeVisible: Boolean = false
-    private var lastHintText: String = ""
+    private var lastRotationPollMs: Long = 0L
+    private var lastHintSignature: String = ""
 
     fun loadInstalledAppsAsync() {
         isAppsLoading = true
@@ -97,20 +119,19 @@ class PanelManager(
             installedApps = AppRepository.loadLaunchableApps(context)
             isAppsLoading = false
             appListPanel.needsCanvasRedraw = true
+            radialWheelPanel.needsCanvasRedraw = true
         }.start()
     }
 
     /**
-     * Returns ordered list of tiled panels in the 3D arc.
-     * Paused (isParked) 3rd-party apps STAY in the tile arc (rendered grayed out)
-     * so LB/RB can switch straight back to them and resume rendering!
+     * Settings panel is hidden from the always-visible arc and lives on the back of App Launcher
+     * (3D-flipped via X on App Launcher or LT+Y).
      */
     fun getVisiblePanels(): List<VrPanel> {
         val list = mutableListOf<VrPanel>()
         list.add(appListPanel)
         list.add(appSwitcherPanel)
         list.addAll(thirdPartyPanels)
-        list.add(settingsPanel)
         if (showControlCenter) {
             list.add(controlCenterPanel)
         }
@@ -121,6 +142,35 @@ class PanelManager(
         val visible = getVisiblePanels()
         return visible.firstOrNull { it.id == focusedPanelId } ?: appListPanel.also {
             focusedPanelId = it.id
+        }
+    }
+
+    /** Returns settingsPanel when App Launcher is focused and flipped 180° to its back side. */
+    fun getActiveNavPanel(): VrPanel {
+        val focused = getFocusedPanel()
+        return if (focused.id == appListPanel.id && isAppListFlippedToSettings) {
+            settingsPanel
+        } else {
+            focused
+        }
+    }
+
+    fun toggleAppListSettingsFlip() {
+        isAppListFlippedToSettings = !isAppListFlippedToSettings
+        appListPanel.targetFlipDeg = if (isAppListFlippedToSettings) 180f else 0f
+        builtinRenderer.appMenuTarget = null
+        settingsPanel.needsCanvasRedraw = true
+        appListPanel.needsCanvasRedraw = true
+        bottomHintBarPanel.needsCanvasRedraw = true
+    }
+
+    fun openSettingsCard() {
+        overviewMode = false
+        showControlCenter = false
+        showSoftKeyboard = false
+        focusPanel(appListPanel)
+        if (!isAppListFlippedToSettings) {
+            toggleAppListSettingsFlip()
         }
     }
 
@@ -150,7 +200,9 @@ class PanelManager(
         overviewMode = false
         showControlCenter = false
         showSoftKeyboard = false
-        builtinRenderer.alphabetPickerOpen = false
+        showRadialWheel = false
+        isAppListFlippedToSettings = false
+        appListPanel.targetFlipDeg = 0f
         builtinRenderer.appMenuTarget = null
         focusPanel(appListPanel)
         appListPanel.needsCanvasRedraw = true
@@ -190,6 +242,96 @@ class PanelManager(
 
     fun toggleSoftKeyboard() {
         setSoftKeyboardVisible(!showSoftKeyboard)
+    }
+
+    fun setRadialWheelVisible(visible: Boolean) {
+        if (showRadialWheel == visible) return
+        showRadialWheel = visible
+        radialWheelSelectedIndex = -1
+        radialWheelPanel.needsCanvasRedraw = true
+        bottomHintBarPanel.needsCanvasRedraw = true
+    }
+
+    fun updateRadialWheelSelection(rx: Float, ry: Float) {
+        val mag = hypot(rx.toDouble(), ry.toDouble()).toFloat()
+        val nextIdx = if (mag < 0.30f) {
+            -1
+        } else {
+            // 0 = Up (0°), clockwise every 45°; ry is negative when pushing stick UP
+            val deg = (atan2(rx.toDouble(), -ry.toDouble()) * (180.0 / PI) + 360.0) % 360.0
+            (((deg + 22.5) / 45.0).toInt()) % 8
+        }
+        if (nextIdx != radialWheelSelectedIndex) {
+            radialWheelSelectedIndex = nextIdx
+            radialWheelPanel.needsCanvasRedraw = true
+        }
+    }
+
+    fun executeRadialWheelSector(idx: Int) {
+        when (idx) {
+            0 -> focusHome()
+            1 -> launchFavoriteSlot(1)
+            2 -> adjustPanelDistance(0.25f)
+            3 -> toggleSoftKeyboard()
+            4 -> toggleControlCenter()
+            5 -> toggleOverview()
+            6 -> adjustPanelDistance(-0.25f)
+            7 -> launchFavoriteSlot(2)
+        }
+    }
+
+    fun adjustPanelDistance(delta: Float) {
+        prefs.panelDistance = prefs.panelDistance + delta
+        settingsPanel.needsCanvasRedraw = true
+        showToast(String.format("面板视距：%.1f m", prefs.panelDistance))
+    }
+
+    fun adjustPanelScale(delta: Float) {
+        prefs.panelScale = prefs.panelScale + delta
+        settingsPanel.needsCanvasRedraw = true
+        showToast(String.format("面板缩放：%.0f%%", prefs.panelScale * 100f))
+    }
+
+    fun pinFavoriteApp(slot: Int, app: AppInfo) {
+        if (slot == 1) {
+            prefs.favoriteApp1Pkg = app.packageName
+        } else {
+            prefs.favoriteApp2Pkg = app.packageName
+        }
+        radialWheelPanel.needsCanvasRedraw = true
+        appListPanel.needsCanvasRedraw = true
+        showToast("已将 ${app.label} 设为轮盘常用应用 $slot")
+    }
+
+    private fun launchFavoriteSlot(slot: Int) {
+        val pkg = if (slot == 1) prefs.favoriteApp1Pkg else prefs.favoriteApp2Pkg
+        if (pkg.isNullOrBlank()) {
+            showToast("常用应用 $slot 未设置：在桌面选中应用按 Y 键即可绑定")
+            return
+        }
+        val app = installedApps.firstOrNull { it.packageName == pkg }
+        if (app == null) {
+            showToast("未找到常用应用 $slot，请重新绑定")
+            return
+        }
+        launchOrFocusApp(app)
+    }
+
+    private fun findFavoriteLabel(slot: Int): String {
+        val pkg = if (slot == 1) prefs.favoriteApp1Pkg else prefs.favoriteApp2Pkg
+        if (pkg.isNullOrBlank()) return "常用 $slot (未设)"
+        return installedApps.firstOrNull { it.packageName == pkg }?.label ?: "常用 $slot"
+    }
+
+    fun applyImePolicyToAllDisplays(policy: Int) {
+        val displays = thirdPartyPanels.map { it.displayId }.filter { it >= 0 }
+        if (displays.isEmpty()) return
+        Thread {
+            val svc = privilegeManager.service ?: return@Thread
+            displays.forEach { did ->
+                runCatching { svc.setDisplayImePolicy(did, policy) }
+            }
+        }.start()
     }
 
     fun launchOrFocusApp(app: AppInfo) {
@@ -276,7 +418,7 @@ class PanelManager(
     fun processGlInitializations() {
         listOf(
             appListPanel, appSwitcherPanel, settingsPanel, controlCenterPanel,
-            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel
+            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel, radialWheelPanel
         ).forEach {
             it.initGlSurfaceOnRenderThread()
         }
@@ -305,6 +447,8 @@ class PanelManager(
 
                 if (displayId >= 0) {
                     panel.displayId = displayId
+                    // Prevent system IME from popping up on Display 0 over the VR screen!
+                    runCatching { svc.setDisplayImePolicy(displayId, prefs.imeDisplayPolicy) }
                     val launched = runCatching {
                         svc.launchAppOnDisplay(app.packageName, app.activityName, displayId)
                     }.getOrDefault(false)
@@ -322,30 +466,54 @@ class PanelManager(
         }
     }
 
-    /** Periodic background poll (~1.2s) for Wi-Fi/BT state, clock, and IME auto-popup detection. */
+    /**
+     * Polls:
+     * 1) Fast (~350ms): VirtualDisplay rotation for active 3rd-party apps (auto-rotation + animation)
+     * 2) Normal (~1200ms): Wi-Fi, Bluetooth, VPN, Clock
+     */
     fun pollSystemStatusIfNeeded() {
         val now = System.currentTimeMillis()
+
+        // 1. Fast rotation polling for active 3rd-party apps
+        if (now - lastRotationPollMs >= 350L) {
+            lastRotationPollMs = now
+            val svc = privilegeManager.service
+            val activeApps = thirdPartyPanels.filter { !it.isParked && it.displayId >= 0 }
+            if (svc != null && activeApps.isNotEmpty()) {
+                Thread {
+                    for (p in activeApps) {
+                        val rot = runCatching { svc.getDisplayRotation(p.displayId) }.getOrDefault(0)
+                        if (rot != p.displayRotation) {
+                            p.applyDisplayRotation(rot)
+                            appSwitcherPanel.needsCanvasRedraw = true
+                        }
+                    }
+                }.start()
+            }
+        }
+
+        // 2. Status bar polling (1.2s)
         if (now - lastStatusPollMs < 1200L) return
         lastStatusPollMs = now
 
+        vpnOn = detectVpnActive()
         topStatusBarPanel.needsCanvasRedraw = true
         val svc = privilegeManager.service ?: return
-        val focused = getFocusedPanel()
         Thread {
             runCatching {
                 wifiOn = svc.isWifiEnabled
                 btOn = svc.isBluetoothEnabled
-                if (focused.type == PanelType.THIRD_PARTY_APP && focused.displayId >= 0) {
-                    val imeNow = svc.isImeVisible
-                    if (imeNow && !lastImeVisible) {
-                        setSoftKeyboardVisible(true)
-                    }
-                    lastImeVisible = imeNow
-                } else {
-                    lastImeVisible = false
-                }
             }
         }.start()
+    }
+
+    private fun detectVpnActive(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }.getOrDefault(false)
     }
 
     fun redrawDirtyBuiltinPanels() {
@@ -361,7 +529,8 @@ class PanelManager(
                 pausedAppCount = pausedCount,
                 privilegeStatus = privilegeManager.status.value,
                 hudToast = hudToast,
-                onLaunchApp = { launchOrFocusApp(it) }
+                onLaunchApp = { launchOrFocusApp(it) },
+                onPinFavorite = { slot, app -> pinFavoriteApp(slot, app) }
             )
         }
         if (appSwitcherPanel.needsCanvasRedraw) {
@@ -382,6 +551,9 @@ class PanelManager(
                     updateLayoutTargets()
                     markAllBuiltinDirty()
                 },
+                onImePolicyChanged = { policy ->
+                    applyImePolicyToAllDisplays(policy)
+                },
                 onScanCardboardQr = onScanCardboardQr
             )
         }
@@ -391,6 +563,7 @@ class PanelManager(
                 notifications = VrNotificationListener.notifications.value,
                 wifiOn = wifiOn,
                 btOn = btOn,
+                vpnOn = vpnOn,
                 onToggleWifi = {
                     wifiOn = !wifiOn
                     Thread { runCatching { privilegeManager.service?.setWifiEnabled(wifiOn) } }.start()
@@ -430,15 +603,17 @@ class PanelManager(
                 batteryPct = battery,
                 wifiOn = wifiOn,
                 btOn = btOn,
+                vpnOn = vpnOn,
                 gamepadGrabbed = gamepadGrabbed,
                 activeApps = activeCount,
                 maxApps = prefs.maxActiveApps
             )
         }
-        val currentHint = buildContextHint()
-        if (bottomHintBarPanel.needsCanvasRedraw || currentHint != lastHintText) {
-            lastHintText = currentHint
-            builtinRenderer.renderBottomHintBar(bottomHintBarPanel, currentHint)
+        val chips = buildContextHintChips()
+        val sig = chips.joinToString("|") { "${it.badge}:${it.label}" }
+        if (bottomHintBarPanel.needsCanvasRedraw || sig != lastHintSignature) {
+            lastHintSignature = sig
+            builtinRenderer.renderBottomHintBar(bottomHintBarPanel, chips)
         }
         if (showSoftKeyboard && softKeyboardPanel.needsCanvasRedraw) {
             builtinRenderer.renderSoftKeyboard(
@@ -462,24 +637,87 @@ class PanelManager(
                 onDismissKeyboard = { setSoftKeyboardVisible(false) }
             )
         }
+        if (showRadialWheel && radialWheelPanel.needsCanvasRedraw) {
+            builtinRenderer.renderRadialWheel(
+                panel = radialWheelPanel,
+                selectedIndex = radialWheelSelectedIndex,
+                fav1Label = findFavoriteLabel(1),
+                fav2Label = findFavoriteLabel(2)
+            )
+        }
     }
 
-    private fun buildContextHint(): String {
-        val confirmKey = if (prefs.xboxABackBConfirm) "B" else "A"
-        val backKey = if (prefs.xboxABackBConfirm) "A" else "B"
+    private fun buildContextHintChips(): List<BuiltinPanelRenderer.HintChip> {
+        val confirm = if (prefs.xboxABackBConfirm) "B" else "A"
+        val back = if (prefs.xboxABackBConfirm) "A" else "B"
+        if (showRadialWheel) {
+            return listOf(
+                BuiltinPanelRenderer.HintChip("RS", "选择扇区松开执行"),
+                BuiltinPanelRenderer.HintChip("D-PAD", "缩放/视距"),
+                BuiltinPanelRenderer.HintChip("A", "回正"),
+                BuiltinPanelRenderer.HintChip("B", "软键盘"),
+                BuiltinPanelRenderer.HintChip("X", "控制中心"),
+                BuiltinPanelRenderer.HintChip("Y", "设置")
+            )
+        }
         if (showSoftKeyboard) {
-            return "软键盘模式：十字键/左摇杆选键 | $confirmKey/RT 输入 | 1-5 选中文候选 | $backKey/LS 收起键盘"
+            return listOf(
+                BuiltinPanelRenderer.HintChip("D-PAD", "选键"),
+                BuiltinPanelRenderer.HintChip(confirm, "输入"),
+                BuiltinPanelRenderer.HintChip("X", "退格"),
+                BuiltinPanelRenderer.HintChip(back, "收起"),
+                BuiltinPanelRenderer.HintChip("LS", "收起键盘")
+            )
         }
         if (overviewMode) {
-            return "概览模式：十字键/LB/RB 选择面板 | $confirmKey 进入面板 | $backKey/Select 退出概览"
+            return listOf(
+                BuiltinPanelRenderer.HintChip("LB/RB", "选择面板"),
+                BuiltinPanelRenderer.HintChip(confirm, "进入"),
+                BuiltinPanelRenderer.HintChip(back, "退出概览"),
+                BuiltinPanelRenderer.HintChip("LT", "快捷轮盘")
+            )
         }
-        return when (getFocusedPanel().type) {
-            PanelType.APP_LIST -> "应用桌面：Y 26字母/拼音筛选 | X 分辨率与横竖屏菜单 | $confirmKey 启动 | LB/RB 切面板 | RS 回正"
-            PanelType.APP_SWITCHER -> "应用切换器：十字键选卡片 | $confirmKey 切换/恢复 | 长按X 关闭回收 | LB/RB 切面板"
-            PanelType.THIRD_PARTY_APP -> "应用中：左摇杆+RT 点击 | 右摇杆滚动 | ${confirmKey}确认 ${backKey}返回 | Y/LS 软键盘 | 长按Start 控制中心"
-            PanelType.SETTINGS -> "动态设置：十字键/左摇杆调节 | $confirmKey/RT 修改 | LB/RB 切面板 | RS 回正"
-            PanelType.CONTROL_CENTER -> "控制中心：$confirmKey/RT 切换开关或清通知 | $backKey/长按Start 隐藏"
-            else -> "LB/RB 切面板 | Select 概览 | Start 主页 | 长按Start 控制中心 | RS 回正"
+        return when (getActiveNavPanel().type) {
+            PanelType.APP_LIST -> listOf(
+                BuiltinPanelRenderer.HintChip(confirm, "启动"),
+                BuiltinPanelRenderer.HintChip("X", "翻转设置"),
+                BuiltinPanelRenderer.HintChip("Y", "应用配置"),
+                BuiltinPanelRenderer.HintChip("LB/RB", "切面板"),
+                BuiltinPanelRenderer.HintChip("LT", "轮盘"),
+                BuiltinPanelRenderer.HintChip("RS", "回正")
+            )
+            PanelType.SETTINGS -> listOf(
+                BuiltinPanelRenderer.HintChip("D-PAD", "选择"),
+                BuiltinPanelRenderer.HintChip(confirm, "修改"),
+                BuiltinPanelRenderer.HintChip("X", "翻回桌面"),
+                BuiltinPanelRenderer.HintChip(back, "翻回桌面"),
+                BuiltinPanelRenderer.HintChip("LT", "轮盘")
+            )
+            PanelType.APP_SWITCHER -> listOf(
+                BuiltinPanelRenderer.HintChip("D-PAD", "选卡片"),
+                BuiltinPanelRenderer.HintChip(confirm, "切换/恢复"),
+                BuiltinPanelRenderer.HintChip("长按X", "关闭回收"),
+                BuiltinPanelRenderer.HintChip("LB/RB", "切面板"),
+                BuiltinPanelRenderer.HintChip("LT", "轮盘")
+            )
+            PanelType.THIRD_PARTY_APP -> listOf(
+                BuiltinPanelRenderer.HintChip("LS+RT", "点击"),
+                BuiltinPanelRenderer.HintChip("RS", "滚动/回正"),
+                BuiltinPanelRenderer.HintChip(back, "返回"),
+                BuiltinPanelRenderer.HintChip("Y", "软键盘"),
+                BuiltinPanelRenderer.HintChip("LB/RB", "切面板"),
+                BuiltinPanelRenderer.HintChip("LT", "轮盘")
+            )
+            PanelType.CONTROL_CENTER -> listOf(
+                BuiltinPanelRenderer.HintChip(confirm, "切换/清通知"),
+                BuiltinPanelRenderer.HintChip(back, "隐藏"),
+                BuiltinPanelRenderer.HintChip("LT", "轮盘")
+            )
+            else -> listOf(
+                BuiltinPanelRenderer.HintChip("LB/RB", "切面板"),
+                BuiltinPanelRenderer.HintChip("LT", "快捷轮盘"),
+                BuiltinPanelRenderer.HintChip("RS", "回正")
+            )
         }
     }
 
@@ -511,10 +749,20 @@ class PanelManager(
 
     fun stepAnimations(dtSec: Float) {
         val alpha = (dtSec * 10f).coerceIn(0.05f, 1.0f)
+        val rotAlpha = (dtSec * 8.5f).coerceIn(0.04f, 1.0f)
         for (panel in getVisiblePanels()) {
             panel.currentAngleDeg += (panel.targetAngleDeg - panel.currentAngleDeg) * alpha
             panel.currentElevDeg += (panel.targetElevDeg - panel.currentElevDeg) * alpha
             panel.currentScale += (panel.targetScale - panel.currentScale) * alpha
+            panel.currentRollDeg += (panel.targetRollDeg - panel.currentRollDeg) * rotAlpha
+            if (kotlin.math.abs(panel.currentRollDeg - panel.targetRollDeg) < 0.15f) {
+                panel.currentRollDeg = panel.targetRollDeg
+            }
+            panel.currentFlipDeg += (panel.targetFlipDeg - panel.currentFlipDeg) * rotAlpha
+            if (kotlin.math.abs(panel.currentFlipDeg - panel.targetFlipDeg) < 0.15f) {
+                panel.currentFlipDeg = panel.targetFlipDeg
+            }
+            panel.currentLandscapeFactor += (panel.targetLandscapeFactor - panel.currentLandscapeFactor) * rotAlpha
         }
     }
 
@@ -526,6 +774,7 @@ class PanelManager(
         topStatusBarPanel.needsCanvasRedraw = true
         bottomHintBarPanel.needsCanvasRedraw = true
         softKeyboardPanel.needsCanvasRedraw = true
+        radialWheelPanel.needsCanvasRedraw = true
     }
 
     fun showToast(message: String) {
@@ -544,7 +793,7 @@ class PanelManager(
         privilegeManager.disconnect(releaseDisplaysKeepApps = true)
         listOf(
             appListPanel, appSwitcherPanel, settingsPanel, controlCenterPanel,
-            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel
+            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel, radialWheelPanel
         ).forEach {
             it.releaseGlSurface()
         }

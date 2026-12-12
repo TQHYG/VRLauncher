@@ -110,6 +110,20 @@ class VrPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_USE_DYNAMIC_COLOR, true)
         set(value) = prefs.edit().putBoolean(KEY_USE_DYNAMIC_COLOR, value).apply()
 
+    /** Display IME policy for VirtualDisplays: 2 = HIDE (default, never covers VR), 0 = LOCAL (inside panel). */
+    var imeDisplayPolicy: Int
+        get() = prefs.getInt(KEY_IME_POLICY, 2)
+        set(value) = prefs.edit().putInt(KEY_IME_POLICY, value).apply()
+
+    /** Customizable favorite app package names for the LT Radial Wheel slots. */
+    var favoriteApp1Pkg: String?
+        get() = prefs.getString(KEY_FAV_APP_1, null)
+        set(value) = prefs.edit().putString(KEY_FAV_APP_1, value).apply()
+
+    var favoriteApp2Pkg: String?
+        get() = prefs.getString(KEY_FAV_APP_2, null)
+        set(value) = prefs.edit().putString(KEY_FAV_APP_2, value).apply()
+
     var customAccentIndex: Int
         get() = prefs.getInt(KEY_CUSTOM_ACCENT_INDEX, 0).coerceIn(0, CUSTOM_ACCENTS.lastIndex)
         set(value) = prefs.edit().putInt(KEY_CUSTOM_ACCENT_INDEX, value.coerceIn(0, CUSTOM_ACCENTS.lastIndex)).apply()
@@ -158,6 +172,9 @@ class VrPreferences(context: Context) {
         private const val KEY_PRIV_BACKEND = "privilege_backend"
         private const val KEY_USE_DYNAMIC_COLOR = "use_dynamic_color"
         private const val KEY_CUSTOM_ACCENT_INDEX = "custom_accent_index"
+        private const val KEY_IME_POLICY = "ime_display_policy"
+        private const val KEY_FAV_APP_1 = "fav_app_1_pkg"
+        private const val KEY_FAV_APP_2 = "fav_app_2_pkg"
 
         val RESOLUTION_TIERS = listOf(
             ResolutionTier("540p", "540p (540×960)", 540, 960),

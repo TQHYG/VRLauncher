@@ -10,6 +10,12 @@ interface IVrPrivilegedService {
     void releaseVirtualDisplay(int displayId, String killPackage);
     void releaseAllVirtualDisplaysKeepApps();
 
+    /** Returns Surface.ROTATION_0..3 (0, 1=90, 2=180, 3=270) of a VirtualDisplay. */
+    int getDisplayRotation(int displayId);
+
+    /** Sets WindowManager display IME policy (0=LOCAL, 1=FALLBACK_DISPLAY, 2=HIDE). */
+    boolean setDisplayImePolicy(int displayId, int policy);
+
     boolean launchAppOnDisplay(String packageName, String activityName, int displayId);
 
     boolean injectTouchEvent(int displayId, int action, float x, float y, long downTime);

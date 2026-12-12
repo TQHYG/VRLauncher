@@ -14,8 +14,12 @@ import kotlin.math.sin
 
 /**
  * OpenGL ES 3.0 stereo VR renderer powered by Google Cardboard OSS SDK.
- * Renders 3D starfield, translucent frosted UI & opaque VirtualDisplay curved panels,
- * grayed-out paused tiles, persistent Top Status Bar, Bottom Hint Bar, and floating Soft Keyboard.
+ * Features:
+ * - Concave cylindrical curved panels centered around the user
+ * - Smooth 90° auto-rotation & portrait/landscape morphing animation for 3rd-party apps
+ * - True 3D 180° card flip on App Launcher to reveal Settings on its back
+ * - Smooth flying transition for Top Status Bar & Bottom Gamepad Hint Bar
+ * - Floating LT Radial Wheel & Soft Keyboard
  */
 class VrSceneRenderer(
     private val cardboard: CardboardNative,
@@ -38,11 +42,15 @@ class VrSceneRenderer(
 
     private lateinit var starfield: StarfieldMesh
     private var lastCurvature = -1f
-    private var cachedLandscapeMesh: CurvedPanelMesh? = null
-    private var cachedPortraitMesh: CurvedPanelMesh? = null
+    private var unitCurvedMesh: CurvedPanelMesh? = null
     private var cachedTopBarMesh: CurvedPanelMesh? = null
     private var cachedBottomBarMesh: CurvedPanelMesh? = null
     private var cachedKeyboardMesh: CurvedPanelMesh? = null
+    private var cachedRadialMesh: CurvedPanelMesh? = null
+
+    // Smoothly animated flying HUD vertical offsets
+    private var currentHudTopY = 0.64f
+    private var currentHudBottomY = -0.63f
 
     private val headPos = FloatArray(3)
     private val headQuat = FloatArray(4)
@@ -89,24 +97,42 @@ class VrSceneRenderer(
         panelManager.redrawDirtyBuiltinPanels()
         panelManager.stepAnimations(dtSec)
 
+        // Smooth flying animation for Top Status Bar & Bottom Hint Bar when switching portrait <-> landscape
+        val baseScale = prefs.panelScale
+        val focused = panelManager.getFocusedPanel()
+        val focusedHeightM = lerp(PORTRAIT_H, LANDSCAPE_H, focused.currentLandscapeFactor)
+        val targetTopY = (focusedHeightM * 0.5f + 0.14f) * baseScale
+        val targetBottomY = -(focusedHeightM * 0.5f + 0.13f) * baseScale
+        val hudAlpha = (dtSec * 9.5f).coerceIn(0.05f, 1.0f)
+        currentHudTopY += (targetTopY - currentHudTopY) * hudAlpha
+        currentHudBottomY += (targetBottomY - currentHudBottomY) * hudAlpha
+
         val visiblePanels = panelManager.getVisiblePanels()
         for (panel in visiblePanels) {
             panel.updateTextureIfReady()
+        }
+        // Keep back-side Settings texture fresh when App Launcher is flipped
+        if (panelManager.appListPanel.currentFlipDeg > 1f) {
+            panelManager.settingsPanel.updateTextureIfReady()
         }
         panelManager.topStatusBarPanel.updateTextureIfReady()
         panelManager.bottomHintBarPanel.updateTextureIfReady()
         if (panelManager.showSoftKeyboard) {
             panelManager.softKeyboardPanel.updateTextureIfReady()
         }
+        if (panelManager.showRadialWheel) {
+            panelManager.radialWheelPanel.updateTextureIfReady()
+        }
 
         val curvature = prefs.panelCurvature
-        if (curvature != lastCurvature || cachedLandscapeMesh == null) {
+        if (curvature != lastCurvature || unitCurvedMesh == null) {
             lastCurvature = curvature
-            cachedLandscapeMesh = CurvedPanelMesh(width = 1.72f, height = 0.97f, curvature = curvature)
-            cachedPortraitMesh = CurvedPanelMesh(width = 0.84f, height = 1.49f, curvature = curvature * 0.55f)
-            cachedTopBarMesh = CurvedPanelMesh(width = 1.48f, height = 0.12f, curvature = curvature * 0.45f)
-            cachedBottomBarMesh = CurvedPanelMesh(width = 1.62f, height = 0.11f, curvature = curvature * 0.45f)
+            // Unit 1x1 concave cylindrical mesh; scaled dynamically to exact panel width/height for smooth morphing
+            unitCurvedMesh = CurvedPanelMesh(width = 1.0f, height = 1.0f, curvature = curvature)
+            cachedTopBarMesh = CurvedPanelMesh(width = 1.50f, height = 0.125f, curvature = curvature * 0.45f)
+            cachedBottomBarMesh = CurvedPanelMesh(width = 1.66f, height = 0.115f, curvature = curvature * 0.45f)
             cachedKeyboardMesh = CurvedPanelMesh(width = 1.42f, height = 0.55f, curvature = curvature * 0.4f)
+            cachedRadialMesh = CurvedPanelMesh(width = 1.05f, height = 1.05f, curvature = curvature * 0.25f)
         }
 
         if (cardboard.getHeadPose(headPos, headQuat)) {
@@ -133,7 +159,7 @@ class VrSceneRenderer(
 
             drawStarfield(eyeViewMat, projMat)
             drawTiledPanels(visiblePanels, eyeViewMat, projMat, accentRgb)
-            drawPersistentHudAndKeyboard(eyeViewMat, projMat, accentRgb)
+            drawPersistentHudAndOverlays(eyeViewMat, projMat, accentRgb)
         }
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -177,12 +203,14 @@ class VrSceneRenderer(
         val baseDist = if (panelManager.overviewMode) prefs.panelDistance * 1.35f else prefs.panelDistance
         val baseScale = prefs.panelScale
         val focusedId = panelManager.focusedPanelId
-        val kbActive = panelManager.showSoftKeyboard
+        val overlayActive = panelManager.showSoftKeyboard || panelManager.showRadialWheel
+        val unitMesh = unitCurvedMesh ?: return
 
         for (panel in panels) {
             if (panel.glTextureId == 0) continue
             val isFocused = panel.id == focusedId
-            val mesh = if (panel.aspectRatio >= 1.0f) cachedLandscapeMesh!! else cachedPortraitMesh!!
+            val panelW = lerp(PORTRAIT_W, LANDSCAPE_W, panel.currentLandscapeFactor)
+            val panelH = lerp(PORTRAIT_H, LANDSCAPE_H, panel.currentLandscapeFactor)
 
             val yawRad = panel.currentAngleDeg * (PI / 180.0)
             val elevRad = panel.currentElevDeg * (PI / 180.0)
@@ -196,84 +224,138 @@ class VrSceneRenderer(
             Matrix.translateM(modelMat, 0, px, py, pz)
             Matrix.rotateM(modelMat, 0, -panel.currentAngleDeg, 0f, 1f, 0f)
             Matrix.rotateM(modelMat, 0, panel.currentElevDeg, 1f, 0f, 0f)
+
+            // 3D card flip for App Launcher (front = App List, back = Settings)
+            var renderPanel = panel
+            if (panel.type == PanelType.APP_LIST && panel.currentFlipDeg > 0.1f) {
+                if (panel.currentFlipDeg >= 90f && panelManager.settingsPanel.glTextureId != 0) {
+                    renderPanel = panelManager.settingsPanel
+                    Matrix.rotateM(modelMat, 0, panel.currentFlipDeg - 180f, 0f, 1f, 0f)
+                } else {
+                    Matrix.rotateM(modelMat, 0, panel.currentFlipDeg, 0f, 1f, 0f)
+                }
+            }
+
+            // Smooth Z-roll animation when 3rd-party app auto-rotates (e.g., Bilibili fullscreen)
+            if (kotlin.math.abs(panel.currentRollDeg) > 0.1f) {
+                Matrix.rotateM(modelMat, 0, panel.currentRollDeg, 0f, 0f, 1f)
+            }
+
             val s = baseScale * panel.currentScale
-            Matrix.scaleM(modelMat, 0, s, s, s)
+            Matrix.scaleM(modelMat, 0, panelW * s, panelH * s, s)
 
             drawSinglePanelMesh(
-                panel = panel,
-                mesh = mesh,
+                panel = renderPanel,
+                mesh = unitMesh,
+                physWidth = panelW,
+                physHeight = panelH,
                 viewMat = viewMat,
                 projMat = projMat,
-                isFocused = isFocused && !kbActive,
-                showCursor = isFocused && !kbActive,
+                isFocused = isFocused && !overlayActive,
+                showCursor = isFocused && !overlayActive,
                 isPaused = panel.isParked,
-                isOpaque = panel.type == PanelType.THIRD_PARTY_APP,
+                isOpaque = renderPanel.type == PanelType.THIRD_PARTY_APP,
+                texRot = if (renderPanel.type == PanelType.THIRD_PARTY_APP) renderPanel.displayRotation else 0,
                 accentRgb = accentRgb
             )
         }
     }
 
-    private fun drawPersistentHudAndKeyboard(
+    private fun drawPersistentHudAndOverlays(
         viewMat: FloatArray,
         projMat: FloatArray,
         accentRgb: FloatArray
     ) {
         val baseDist = prefs.panelDistance * 0.92f
         val baseScale = prefs.panelScale
-        val focused = panelManager.getFocusedPanel()
-        val topOffsetY = if (focused.aspectRatio < 1.0f) 0.86f * baseScale else 0.64f * baseScale
-        val bottomOffsetY = if (focused.aspectRatio < 1.0f) -0.85f * baseScale else -0.63f * baseScale
 
+        // 1. Flying Top Status Bar
         if (panelManager.topStatusBarPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
-            Matrix.translateM(modelMat, 0, 0f, topOffsetY, -baseDist)
+            Matrix.translateM(modelMat, 0, 0f, currentHudTopY, -baseDist)
             Matrix.rotateM(modelMat, 0, 8f, 1f, 0f, 0f)
             Matrix.scaleM(modelMat, 0, baseScale, baseScale, baseScale)
+            val m = cachedTopBarMesh!!
             drawSinglePanelMesh(
                 panel = panelManager.topStatusBarPanel,
-                mesh = cachedTopBarMesh!!,
+                mesh = m,
+                physWidth = m.width,
+                physHeight = m.height,
                 viewMat = viewMat,
                 projMat = projMat,
                 isFocused = false,
                 showCursor = false,
                 isPaused = false,
                 isOpaque = false,
+                texRot = 0,
                 accentRgb = accentRgb
             )
         }
 
+        // 2. Flying Bottom Gamepad Hint Bar
         if (panelManager.bottomHintBarPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
-            Matrix.translateM(modelMat, 0, 0f, bottomOffsetY, -baseDist)
+            Matrix.translateM(modelMat, 0, 0f, currentHudBottomY, -baseDist)
             Matrix.rotateM(modelMat, 0, -10f, 1f, 0f, 0f)
             Matrix.scaleM(modelMat, 0, baseScale, baseScale, baseScale)
+            val m = cachedBottomBarMesh!!
             drawSinglePanelMesh(
                 panel = panelManager.bottomHintBarPanel,
-                mesh = cachedBottomBarMesh!!,
+                mesh = m,
+                physWidth = m.width,
+                physHeight = m.height,
                 viewMat = viewMat,
                 projMat = projMat,
                 isFocused = false,
                 showCursor = false,
                 isPaused = false,
                 isOpaque = false,
+                texRot = 0,
                 accentRgb = accentRgb
             )
         }
 
+        // 3. Floating VR Soft Keyboard
         if (panelManager.showSoftKeyboard && panelManager.softKeyboardPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(modelMat, 0, 0f, -0.44f * baseScale, -(baseDist * 0.80f))
             Matrix.rotateM(modelMat, 0, -18f, 1f, 0f, 0f)
             Matrix.scaleM(modelMat, 0, baseScale, baseScale, baseScale)
+            val m = cachedKeyboardMesh!!
             drawSinglePanelMesh(
                 panel = panelManager.softKeyboardPanel,
-                mesh = cachedKeyboardMesh!!,
+                mesh = m,
+                physWidth = m.width,
+                physHeight = m.height,
                 viewMat = viewMat,
                 projMat = projMat,
                 isFocused = true,
                 showCursor = true,
                 isPaused = false,
                 isOpaque = false,
+                texRot = 0,
+                accentRgb = accentRgb
+            )
+        }
+
+        // 4. Floating LT Right-Stick Radial Wheel (front-and-center)
+        if (panelManager.showRadialWheel && panelManager.radialWheelPanel.glTextureId != 0) {
+            Matrix.setIdentityM(modelMat, 0)
+            Matrix.translateM(modelMat, 0, 0f, 0f, -(baseDist * 0.72f))
+            Matrix.scaleM(modelMat, 0, baseScale, baseScale, baseScale)
+            val m = cachedRadialMesh!!
+            drawSinglePanelMesh(
+                panel = panelManager.radialWheelPanel,
+                mesh = m,
+                physWidth = m.width,
+                physHeight = m.height,
+                viewMat = viewMat,
+                projMat = projMat,
+                isFocused = false,
+                showCursor = false,
+                isPaused = false,
+                isOpaque = false,
+                texRot = 0,
                 accentRgb = accentRgb
             )
         }
@@ -282,12 +364,15 @@ class VrSceneRenderer(
     private fun drawSinglePanelMesh(
         panel: VrPanel,
         mesh: CurvedPanelMesh,
+        physWidth: Float,
+        physHeight: Float,
         viewMat: FloatArray,
         projMat: FloatArray,
         isFocused: Boolean,
         showCursor: Boolean,
         isPaused: Boolean,
         isOpaque: Boolean,
+        texRot: Int,
         accentRgb: FloatArray
     ) {
         GLES30.glUseProgram(panelProgram)
@@ -297,6 +382,7 @@ class VrSceneRenderer(
 
         GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(panelProgram, "uMvp"), 1, false, mvpMat, 0)
         GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(panelProgram, "uTexMat"), 1, false, panel.texMatrix, 0)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(panelProgram, "uTexRot"), texRot)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(panelProgram, "uFocused"), if (isFocused) 1.0f else 0.0f)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(panelProgram, "uShowCursor"), if (showCursor) 1.0f else 0.0f)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(panelProgram, "uPaused"), if (isPaused) 1.0f else 0.0f)
@@ -307,8 +393,8 @@ class VrSceneRenderer(
         )
         GLES30.glUniform2f(
             GLES30.glGetUniformLocation(panelProgram, "uPanelSize"),
-            mesh.width,
-            mesh.height
+            physWidth,
+            physHeight
         )
         GLES30.glUniform2f(
             GLES30.glGetUniformLocation(panelProgram, "uCursor"),
@@ -380,7 +466,14 @@ class VrSceneRenderer(
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
     companion object {
+        private const val LANDSCAPE_W = 1.72f
+        private const val LANDSCAPE_H = 0.97f
+        private const val PORTRAIT_W = 0.84f
+        private const val PORTRAIT_H = 1.49f
+
         private const val STAR_VERTEX_SHADER = """#version 300 es
             uniform mat4 uMvp;
             in vec3 aPos;
@@ -410,6 +503,7 @@ class VrSceneRenderer(
         private const val PANEL_VERTEX_SHADER = """#version 300 es
             uniform mat4 uMvp;
             uniform mat4 uTexMat;
+            uniform int uTexRot;
             in vec3 aPos;
             in vec2 aUv;
             out vec2 vTexUv;
@@ -417,7 +511,16 @@ class VrSceneRenderer(
             void main() {
                 gl_Position = uMvp * vec4(aPos, 1.0);
                 vRawUv = aUv;
-                vTexUv = (uTexMat * vec4(aUv, 0.0, 1.0)).xy;
+                vec2 uv = aUv;
+                if (uTexRot == 1) {
+                    // Compensate 90 deg CW content rotation (e.g., Bilibili fullscreen) with 90 deg CCW UV mapping
+                    uv = vec2(aUv.y, 1.0 - aUv.x);
+                } else if (uTexRot == 2) {
+                    uv = vec2(1.0 - aUv.x, 1.0 - aUv.y);
+                } else if (uTexRot == 3) {
+                    uv = vec2(1.0 - aUv.y, aUv.x);
+                }
+                vTexUv = (uTexMat * vec4(uv, 0.0, 1.0)).xy;
             }
         """
 
@@ -439,14 +542,11 @@ class VrSceneRenderer(
             void main() {
                 vec4 col = texture(uTex, vTexUv);
                 if (uOpaque > 0.5) {
-                    // VirtualDisplay SurfaceFlinger buffers often report alpha=0 on Adreno/RGBX;
-                    // force full opacity so 3rd-party apps are never discarded or blended to black.
                     col.a = 1.0;
                 } else {
                     if (col.a < 0.02) discard;
                 }
 
-                // Desaturate and dim paused/parked app tiles
                 if (uPaused > 0.5) {
                     float luma = dot(col.rgb, vec3(0.299, 0.587, 0.114));
                     col.rgb = mix(vec3(luma), col.rgb, 0.18) * 0.65;
@@ -454,7 +554,6 @@ class VrSceneRenderer(
                     col.rgb *= mix(0.84, 1.0, uFocused);
                 }
 
-                // Uniform-thickness accent border in physical meters on focused panel
                 if (uFocused > 0.5) {
                     float edgeX = min(vRawUv.x, 1.0 - vRawUv.x) * uPanelSize.x;
                     float edgeY = min(vRawUv.y, 1.0 - vRawUv.y) * uPanelSize.y;
@@ -464,7 +563,6 @@ class VrSceneRenderer(
                     }
                 }
 
-                // Aspect-correct circular virtual mouse cursor in physical meters (never stretched on portrait!)
                 if (uShowCursor > 0.5) {
                     vec2 diffMeters = (vRawUv - uCursor) * uPanelSize;
                     float d = length(diffMeters);

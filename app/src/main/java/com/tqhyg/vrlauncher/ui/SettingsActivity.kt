@@ -32,6 +32,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var tvResolution: TextView
     private lateinit var tvDpi: TextView
+    private lateinit var tvImePolicy: TextView
     private lateinit var tvMaxApps: TextView
     private lateinit var tvAccent: TextView
     private lateinit var tvScrollMode: TextView
@@ -59,7 +60,7 @@ class SettingsActivity : AppCompatActivity() {
         val (scroll, content) = makeScrollContainer()
         bodyHost.addView(scroll)
 
-        // 1. Virtual Display (Resolution & DPI only; orientation auto-read from app manifest)
+        // 1. Virtual Display
         content.addView(makeSectionTitle("虚拟屏"))
         val (vdCard, vdBox) = makeCard()
         tvResolution = TextView(this)
@@ -76,13 +77,18 @@ class SettingsActivity : AppCompatActivity() {
             prefs.virtualDisplayDpi = presets[(idx + 1) % presets.size]
             refreshLabels()
         })
+        tvImePolicy = TextView(this)
+        vdBox.addView(makeOptionRow("系统输入法策略", tvImePolicy, "切换") {
+            prefs.imeDisplayPolicy = if (prefs.imeDisplayPolicy == 0) 2 else 0
+            refreshLabels()
+        })
         tvMaxApps = makeBodyText("", secondary = true).apply { setPadding(0, dp(8), 0, 0) }
         vdBox.addView(tvMaxApps)
         vdBox.addView(makeSlider(1f, 8f, 1f, prefs.maxActiveApps.toFloat()) { v ->
             prefs.maxActiveApps = v.toInt()
             refreshLabels()
         })
-        vdBox.addView(makeBodyText("横竖屏自动读取应用默认，可在桌面按 X 单独覆盖", secondary = true))
+        vdBox.addView(makeBodyText("横竖屏自动读取应用默认；在 VR 桌面按 X 翻转进入设置，按 Y 配置单应用或轮盘常用", secondary = true))
         content.addView(vdCard)
 
         // 2. Gamepad
@@ -178,6 +184,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun refreshLabels() {
         tvResolution.text = prefs.currentResolutionTier.label
         tvDpi.text = "${prefs.virtualDisplayDpi} dpi"
+        tvImePolicy.text = if (prefs.imeDisplayPolicy == 0) "虚拟屏内显示" else "隐藏系统输入法 (推荐)"
         tvMaxApps.text = "同时渲染上限：${prefs.maxActiveApps} 个"
         tvAccent.text = vrTheme.accentLabel
         tvScrollMode.text = prefs.scrollMode.label

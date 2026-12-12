@@ -92,6 +92,12 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
     }
 
     override fun releaseVirtualDisplay(displayId: Int, killPackage: String?) {
+        // If closing/killing an app, force-stop BEFORE releasing the VirtualDisplay!
+        // Otherwise Android moves the still-alive Activity to Display 0 (flashing over VRSpaceActivity).
+        if (!killPackage.isNullOrBlank()) {
+            execShell("am force-stop $killPackage")
+            try { Thread.sleep(60) } catch (_: InterruptedException) {}
+        }
         val vd = virtualDisplays.remove(displayId)
         try {
             vd?.release()
@@ -99,9 +105,38 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
         } catch (t: Throwable) {
             Log.e(TAG, "Error releasing VirtualDisplay id=$displayId", t)
         }
-        if (!killPackage.isNullOrBlank()) {
-            execShell("am force-stop $killPackage")
+    }
+
+    override fun getDisplayRotation(displayId: Int): Int {
+        val vd = virtualDisplays[displayId] ?: return 0
+        return runCatching { vd.display?.rotation ?: 0 }.getOrDefault(0)
+    }
+
+    override fun setDisplayImePolicy(displayId: Int, policy: Int): Boolean {
+        // Policy: 0 = LOCAL (render IME inside virtual display), 1 = FALLBACK (Display 0), 2 = HIDE
+        val reflected = runCatching {
+            val wmg = Class.forName("android.view.WindowManagerGlobal")
+            val wm = wmg.getMethod("getWindowManagerService").invoke(null) ?: return@runCatching false
+            val m = wm.javaClass.getMethod(
+                "setDisplayImePolicy",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            )
+            m.invoke(wm, displayId, policy)
+            true
+        }.getOrDefault(false)
+        if (reflected) {
+            Log.i("VRLauncherDiag", "setDisplayImePolicy(display=$displayId, policy=$policy) via IWindowManager OK")
+            return true
         }
+        val mode = when (policy) {
+            0 -> "local"
+            2 -> "hide"
+            else -> "fallback"
+        }
+        val ok = execShell("wm set-display-ime-policy $displayId $mode")
+        Log.i("VRLauncherDiag", "setDisplayImePolicy(display=$displayId, mode=$mode) via wm shell ok=$ok")
+        return ok
     }
 
     override fun releaseAllVirtualDisplaysKeepApps() {

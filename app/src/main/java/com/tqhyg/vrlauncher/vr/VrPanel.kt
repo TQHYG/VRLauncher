@@ -13,7 +13,8 @@ enum class PanelType {
     CONTROL_CENTER,
     TOP_STATUS_BAR,
     BOTTOM_HINT_BAR,
-    SOFT_KEYBOARD
+    SOFT_KEYBOARD,
+    RADIAL_WHEEL
 }
 
 /**
@@ -36,10 +37,24 @@ class VrPanel(
     var displayId: Int = -1
 
     /**
-     * True when this 3rd-party app exceeded maxActiveApps:
-     * it STAYS in the tile arc, pauses texture updates, and renders desaturated/grayed out,
-     * resuming automatically when focused again via LB/RB or App Switcher!
+     * Current logical rotation of the VirtualDisplay (Surface.ROTATION_0..3: 0, 1=90°, 2=180°, 3=270°).
      */
+    @Volatile
+    var displayRotation: Int = 0
+
+    /** Smoothly animated Z-roll offset in degrees for auto-rotation transition. */
+    var currentRollDeg: Float = 0f
+    var targetRollDeg: Float = 0f
+
+    /** Smoothly animated Y-flip angle in degrees (0° = front App List, 180° = back Settings). */
+    var currentFlipDeg: Float = 0f
+    var targetFlipDeg: Float = 0f
+
+    /** Smoothly interpolated orientation factor: 0f = portrait mesh, 1f = landscape mesh. */
+    var currentLandscapeFactor: Float = if (widthPx >= heightPx) 1f else 0f
+    var targetLandscapeFactor: Float = if (widthPx >= heightPx) 1f else 0f
+
+    /** True when this 3rd-party app exceeded maxActiveApps (grayed out in tile arc). */
     var isParked: Boolean = false
 
     /** Last timestamp this panel was focused or interacted with (for LRU pausing). */
@@ -74,8 +89,34 @@ class VrPanel(
     @Volatile
     var needsCanvasRedraw: Boolean = true
 
+    val isRotated90Or270: Boolean
+        get() = displayRotation == 1 || displayRotation == 3
+
+    val effectiveWidthPx: Int
+        get() = if (isRotated90Or270) heightPx else widthPx
+
+    val effectiveHeightPx: Int
+        get() = if (isRotated90Or270) widthPx else heightPx
+
     val aspectRatio: Float
-        get() = widthPx.toFloat() / heightPx.coerceAtLeast(1).toFloat()
+        get() = effectiveWidthPx.toFloat() / effectiveHeightPx.coerceAtLeast(1).toFloat()
+
+    /** Called when Display.getRotation() changes on a 3rd-party app (e.g., Bilibili fullscreen). */
+    fun applyDisplayRotation(newRot: Int) {
+        val norm = ((newRot % 4) + 4) % 4
+        if (norm == displayRotation) return
+        val deltaSteps = ((norm - displayRotation) + 4) % 4
+        // Start from the old visual angle and smoothly spring to 0°!
+        currentRollDeg += when (deltaSteps) {
+            1 -> -90f
+            3 -> 90f
+            2 -> 180f
+            else -> 0f
+        }
+        targetRollDeg = 0f
+        displayRotation = norm
+        targetLandscapeFactor = if (effectiveWidthPx >= effectiveHeightPx) 1f else 0f
+    }
 
     fun initGlSurfaceOnRenderThread() {
         if (glTextureId != 0) return
@@ -84,9 +125,6 @@ class VrPanel(
         st.setDefaultBufferSize(widthPx, heightPx)
         st.setOnFrameAvailableListener {
             receivedFrameCount++
-            if (type == PanelType.THIRD_PARTY_APP && receivedFrameCount <= 3) {
-                android.util.Log.i("VRLauncherDiag", "onFrameAvailable panel=$title displayId=$displayId count=$receivedFrameCount")
-            }
             frameAvailable.set(true)
         }
         surfaceTexture = st
