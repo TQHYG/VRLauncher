@@ -1,0 +1,53 @@
+package com.tqhyg.vrlauncher.privileged
+
+import android.content.Context
+import androidx.annotation.Keep
+
+/**
+ * Shizuku / Sui UserService entry point.
+ * Shizuku API v13 invokes the Context constructor when available.
+ */
+@Keep
+class VrShizukuService : IVrPrivilegedService.Stub {
+
+    private val impl: VrPrivilegedServiceImpl
+
+    constructor() {
+        impl = VrPrivilegedServiceImpl(null)
+    }
+
+    constructor(context: Context) {
+        impl = VrPrivilegedServiceImpl(context)
+    }
+
+    override fun getUid(): Int = impl.uid
+    override fun createVirtualDisplay(name: String, width: Int, height: Int, dpi: Int, surface: android.view.Surface): Int =
+        impl.createVirtualDisplay(name, width, height, dpi, surface)
+
+    override fun releaseVirtualDisplay(displayId: Int, killPackage: String?) =
+        impl.releaseVirtualDisplay(displayId, killPackage)
+
+    override fun releaseAllVirtualDisplaysKeepApps() = impl.releaseAllVirtualDisplaysKeepApps()
+
+    override fun launchAppOnDisplay(packageName: String, activityName: String, displayId: Int): Boolean =
+        impl.launchAppOnDisplay(packageName, activityName, displayId)
+
+    override fun injectTouchEvent(displayId: Int, action: Int, x: Float, y: Float, downTime: Long): Boolean =
+        impl.injectTouchEvent(displayId, action, x, y, downTime)
+
+    override fun injectKeyEvent(displayId: Int, keyCode: Int, action: Int): Boolean =
+        impl.injectKeyEvent(displayId, keyCode, action)
+
+    override fun injectScrollEvent(displayId: Int, x: Float, y: Float, vScroll: Float, hScroll: Float): Boolean =
+        impl.injectScrollEvent(displayId, x, y, vScroll, hScroll)
+
+    override fun setWifiEnabled(enabled: Boolean): Boolean = impl.setWifiEnabled(enabled)
+    override fun setBluetoothEnabled(enabled: Boolean): Boolean = impl.setBluetoothEnabled(enabled)
+    override fun setBrightness(level0To255: Int): Boolean = impl.setBrightness(level0To255)
+    override fun adjustMediaVolume(deltaSteps: Int): Boolean = impl.adjustMediaVolume(deltaSteps)
+
+    override fun destroy() {
+        impl.destroy()
+        System.exit(0)
+    }
+}

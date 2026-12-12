@@ -1,0 +1,91 @@
+name: Build VRLauncher APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Debug & Release APK (Cardboard OSS SDK)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout VRLauncher
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platforms;android-35
+            platforms;android-36
+            build-tools;35.0.0
+            ndk;29.0.14206865
+            cmake;3.22.1
+
+      - name: Cache Cardboard OSS SDK prebuilt artifacts
+        id: cache-cardboard
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/libs/cardboard-sdk.aar
+            app/src/main/cpp/cardboard
+          key: cardboard-oss-v1.36.0-ndk29-${{ runner.os }}
+
+      - name: Build Google Cardboard OSS SDK (v1.36.0)
+        if: steps.cache-cardboard.outputs.cache-hit != 'true'
+        run: |
+          chmod +x scripts/build_cardboard_sdk.sh
+          ./scripts/build_cardboard_sdk.sh
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Assemble Debug & Release APKs
+        run: |
+          gradle :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Rename APK outputs
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/VRLauncher-debug.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk dist/VRLauncher-release-unsigned.apk
+          ls -lh dist/
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VRLauncher-debug-apk
+          path: dist/VRLauncher-debug.apk
+          if-no-files-found: error
+
+      - name: Upload Release (Unsigned) APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VRLauncher-release-unsigned-apk
+          path: dist/VRLauncher-release-unsigned.apk
+          if-no-files-found: error
+
+      - name: Create GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/VRLauncher-debug.apk
+            dist/VRLauncher-release-unsigned.apk
+          generate_release_notes: true

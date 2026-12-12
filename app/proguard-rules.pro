@@ -1,0 +1,5 @@
+-keep class com.tqhyg.vrlauncher.privileged.** { *; }
+-keep class com.tqhyg.vrlauncher.vr.CardboardNative { *; }
+-keep class com.google.cardboard.** { *; }
+-keep class rikka.shizuku.** { *; }
+-keep class com.topjohnwu.superuser.** { *; }

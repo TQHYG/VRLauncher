@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="open_settings"
+        android:enabled="true"
+        android:icon="@drawable/ic_settings"
+        android:shortcutShortLabel="@string/shortcut_settings_short"
+        android:shortcutLongLabel="@string/shortcut_settings_long">
+        <intent
+            android:action="com.tqhyg.vrlauncher.ACTION_OPEN_SETTINGS"
+            android:targetPackage="com.tqhyg.vrlauncher"
+            android:targetClass="com.tqhyg.vrlauncher.ui.SettingsActivity" />
+    </shortcut>
+</shortcuts>
