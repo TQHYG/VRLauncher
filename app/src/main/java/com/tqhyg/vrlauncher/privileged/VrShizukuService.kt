@@ -45,6 +45,9 @@ class VrShizukuService : IVrPrivilegedService.Stub {
 
     override fun stopGamepadGrab() = impl.stopGamepadGrab()
 
+    override fun getDisplayRotation(displayId: Int): Int = impl.getDisplayRotation(displayId)
+    override fun setDisplayImePolicy(displayId: Int, policy: Int): Boolean = impl.setDisplayImePolicy(displayId, policy)
+
     override fun isImeVisible(): Boolean = impl.isImeVisible()
     override fun isWifiEnabled(): Boolean = impl.isWifiEnabled()
     override fun isBluetoothEnabled(): Boolean = impl.isBluetoothEnabled()
