@@ -1124,7 +1124,8 @@ class BuiltinPanelRenderer(
             val lines = wrapTextLines(text, labelPaint, maxBodyWidth, maxLines = 2)
             val textW = lines.maxOfOrNull { labelPaint.measureText(it) } ?: 0f
 
-            val pillW = (padX * 2f + tagW + tagGap + textW).coerceIn(320f, panel.widthPx - 24f)
+            val contentW = tagW + tagGap + textW
+            val pillW = (padX * 2f + contentW).coerceIn(180f, panel.widthPx - 24f)
             val pillH = if (lines.size > 1) 118f else 88f
             val left = (panel.widthPx - pillW) / 2f
             val top = (panel.heightPx - pillH) / 2f
@@ -1150,8 +1151,8 @@ class BuiltinPanelRenderer(
             strokePaint.strokeWidth = 3f
             canvas.drawRoundRect(rect, pillH * 0.48f, pillH * 0.48f, strokePaint)
 
-            var curX = left + padX
             val cy = rect.centerY()
+            var curX = rect.centerX() - contentW / 2f
 
             // Optional source App pill badge
             if (tagText != null) {
@@ -1179,10 +1180,13 @@ class BuiltinPanelRenderer(
                 Color.blue(theme.textPrimary)
             )
             if (lines.size == 1) {
-                canvas.drawText(lines[0], curX, cy + 10f, labelPaint)
+                val tx = if (tagText == null) rect.centerX() - labelPaint.measureText(lines[0]) / 2f else curX
+                canvas.drawText(lines[0], tx, cy + 9f, labelPaint)
             } else {
-                canvas.drawText(lines[0], curX, cy - 8f, labelPaint)
-                canvas.drawText(lines[1], curX, cy + 28f, labelPaint)
+                val tx0 = if (tagText == null) rect.centerX() - labelPaint.measureText(lines[0]) / 2f else curX
+                val tx1 = if (tagText == null) rect.centerX() - labelPaint.measureText(lines[1]) / 2f else curX
+                canvas.drawText(lines[0], tx0, cy - 8f, labelPaint)
+                canvas.drawText(lines[1], tx1, cy + 28f, labelPaint)
             }
         } finally {
             surface.unlockCanvasAndPost(canvas)

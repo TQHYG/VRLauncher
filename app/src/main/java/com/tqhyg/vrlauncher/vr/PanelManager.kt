@@ -436,7 +436,6 @@ class PanelManager(
                 relaunchSelfExitedPanel(existing)
             } else {
                 focusPanel(existing)
-                showToast("已切换至 ${app.label}")
             }
             return
         }
@@ -461,7 +460,6 @@ class PanelManager(
         topStatusBarPanel.needsCanvasRedraw = true
         bottomHintBarPanel.needsCanvasRedraw = true
         updateLayoutTargets()
-        showToast("正在虚拟屏(${w}x${h})启动 ${app.label}...")
     }
 
     private fun relaunchSelfExitedPanel(panel: VrPanel) {
@@ -483,7 +481,6 @@ class PanelManager(
         topStatusBarPanel.needsCanvasRedraw = true
         bottomHintBarPanel.needsCanvasRedraw = true
         updateLayoutTargets()
-        showToast("正在重新启动 ${panel.title}...")
     }
 
     private fun resumeAppPanel(panel: VrPanel) {
@@ -495,7 +492,6 @@ class PanelManager(
         appListPanel.needsCanvasRedraw = true
         appSwitcherPanel.needsCanvasRedraw = true
         topStatusBarPanel.needsCanvasRedraw = true
-        showToast("已恢复渲染 ${panel.title}")
     }
 
     fun enforceConcurrencyLimit(reservingOneSlot: Boolean = false) {
@@ -596,8 +592,6 @@ class PanelManager(
                     }.getOrDefault(false)
                     if (!launched) {
                         showToast("启动 ${app.label} 失败")
-                    } else {
-                        showToast("${app.label} 已运行在虚拟屏 #$displayId")
                     }
                     appSwitcherPanel.needsCanvasRedraw = true
                 } else {

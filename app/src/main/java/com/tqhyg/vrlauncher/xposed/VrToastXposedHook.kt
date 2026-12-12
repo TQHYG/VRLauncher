@@ -18,9 +18,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Layer-1 System Framework (android / system_server) LSPosed hook for VRLauncher.
  *
- * Intercepts NotificationManagerService.enqueueToast(...) across Android 11–16+ (API 30–36+)
- * using dynamic parameter-type inspection so signature drift (e.g. Android 14's `isUiContext`
- * boolean or void vs boolean return type) never breaks the hook.
+ * Root-cause design for wide Android 11–16+ & OEM (ColorOS/HyperOS/OneUI) compatibility:
+ * In AOSP NotificationManagerService, `enqueueTextToast` and `enqueueToast` are implemented
+ * on the anonymous inner class `mService` (`INotificationManager.Stub`), whose `$N` suffix
+ * changes across every Android version and ROM. Instead of guessing the inner class name,
+ * we hook NotificationManagerService.onStart / onBootPhase, grab the live `mService` instance
+ * at runtime, and hook its public AIDL `enqueueTextToast` and `enqueueToast` methods via
+ * `XposedBridge.hookAllMethods` with dynamic parameter-type extraction.
  *
  * Safety guarantee for daily phone use:
  * - Default state is inactive (pass-through).
@@ -33,10 +37,14 @@ class VrToastXposedHook : IXposedHookLoadPackage {
     private var cachedActiveUntilMs: Long = 0L
 
     @Volatile
-    private var lastFallbackPollMs: Long = 0L
+    private var lastSettingsReadMs: Long = 0L
 
     private val observerInitialized = AtomicBoolean(false)
     private val hookMarkerWritten = AtomicBoolean(false)
+    private val serviceMethodsHooked = AtomicBoolean(false)
+
+    @Volatile
+    private var cachedNmsContext: Context? = null
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         if (lpparam.packageName != "android") return
@@ -50,87 +58,153 @@ class VrToastXposedHook : IXposedHookLoadPackage {
             return
         }
 
-        // 1. Register ContentObserver & write activation marker once system_server reaches boot phase
+        // Hook onStart & onBootPhase to obtain live NMS context and the `mService` INotificationManager.Stub instance
+        runCatching {
+            XposedBridge.hookAllMethods(nmsClass, "onStart", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val ctx = extractNmsContext(param.thisObject)
+                    if (ctx != null) cachedNmsContext = ctx
+                    hookInnerNotificationService(param.thisObject)
+                }
+            })
+        }
+
         runCatching {
             XposedBridge.hookAllMethods(nmsClass, "onBootPhase", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val phase = (param.args.firstOrNull() as? Int) ?: return
-                    if (phase >= 500) {
-                        val ctx = extractNmsContext(param.thisObject) ?: return
+                    val ctx = extractNmsContext(param.thisObject)
+                    if (ctx != null) cachedNmsContext = ctx
+                    hookInnerNotificationService(param.thisObject)
+                    if (phase >= 500 && ctx != null) {
                         ensureInitialized(ctx)
                     }
                 }
             })
         }
 
-        // 2. Hook converged private enqueueToast(...) for both standard text & custom-view toasts
-        val hooked = XposedBridge.hookAllMethods(nmsClass, "enqueueToast", object : XC_MethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                val method = param.method as? Method ?: return
-                val paramTypes = method.parameterTypes
-                // Converged NotificationManagerService.enqueueToast has >= 6 parameters
-                // (pkg, token, text, callback, duration, [isUiContext,] displayId, [textCallback])
-                if (paramTypes.size < 6) return
-
-                val ctx = extractNmsContext(param.thisObject) ?: return
-                ensureInitialized(ctx)
-
-                // Fast-path pass-through when VRLauncher is not running in foreground
-                val now = System.currentTimeMillis()
-                if (!isVrSessionActive(ctx, now)) return
-
-                var pkg: String? = null
-                var text: CharSequence? = null
-                var hasCustomCallback = false
-                var duration = 0
-                var seenFirstInt = false
-
-                for (i in paramTypes.indices) {
-                    val declaredType = paramTypes[i]
-                    val arg = param.args.getOrNull(i)
-                    when {
-                        pkg == null && declaredType == String::class.java -> {
-                            pkg = arg as? String
-                        }
-                        text == null && declaredType == CharSequence::class.java -> {
-                            text = arg as? CharSequence
-                        }
-                        declaredType.name == "android.app.ITransientNotification" -> {
-                            if (arg != null) hasCustomCallback = true
-                        }
-                        !seenFirstInt && (declaredType == Int::class.javaPrimitiveType || declaredType == Int::class.javaObjectType) -> {
-                            duration = (arg as? Int) ?: 0
-                            seenFirstInt = true
-                        }
-                    }
-                }
-
-                // Never intercept VRLauncher's own Toasts
-                if (pkg == VrToastContract.VR_LAUNCHER_PACKAGE) return
-
-                val textStr = text?.toString()?.trim().orEmpty()
-                val isCustom = textStr.isEmpty() && hasCustomCallback
-                if (textStr.isEmpty() && !isCustom) return
-
-                forwardToastToVrLauncher(ctx, pkg.orEmpty(), textStr, duration, isCustom)
-
-                // Suppress Display 0 Toast rendering cleanly (handle both void and boolean signatures)
-                val retType = method.returnType
-                if (retType == Boolean::class.javaPrimitiveType || retType == Boolean::class.javaObjectType) {
-                    param.result = false
-                } else {
-                    param.result = null
-                }
-            }
-        })
-
-        XposedBridge.log("$TAG: Hooked ${hooked.size} NotificationManagerService.enqueueToast overload(s)")
+        XposedBridge.log("$TAG: Armed NotificationManagerService lifecycle hooks")
     }
 
-    private fun extractNmsContext(nmsInstance: Any?): Context? {
-        if (nmsInstance == null) return null
+    private fun hookInnerNotificationService(nmsInstance: Any?) {
+        if (nmsInstance == null || !serviceMethodsHooked.compareAndSet(false, true)) return
+        try {
+            val serviceObj = findBinderServiceField(nmsInstance)
+            if (serviceObj == null) {
+                serviceMethodsHooked.set(false)
+                XposedBridge.log("$TAG: Could not locate mService (INotificationManager.Stub) on ${nmsInstance.javaClass.name}")
+                return
+            }
+
+            val serviceClass = serviceObj.javaClass
+            val callback = createToastInterceptor()
+
+            val textHooks = XposedBridge.hookAllMethods(serviceClass, "enqueueTextToast", callback)
+            val toastHooks = XposedBridge.hookAllMethods(serviceClass, "enqueueToast", callback)
+
+            // Also hook outer class just in case a ROM moves enqueueToast to NotificationManagerService itself
+            val outerHooks = XposedBridge.hookAllMethods(nmsInstance.javaClass, "enqueueToast", callback)
+
+            XposedBridge.log(
+                "$TAG: Hooked ${serviceClass.name} -> enqueueTextToast=${textHooks.size}, enqueueToast=${toastHooks.size}, outerEnqueueToast=${outerHooks.size}"
+            )
+            if (textHooks.isEmpty() && toastHooks.isEmpty() && outerHooks.isEmpty()) {
+                serviceMethodsHooked.set(false)
+            }
+        } catch (t: Throwable) {
+            serviceMethodsHooked.set(false)
+            XposedBridge.log("$TAG: Failed to hook inner mService: ${t.message}")
+        }
+    }
+
+    private fun findBinderServiceField(nmsInstance: Any): Any? {
+        // Fast path: standard AOSP field name `mService`
+        runCatching {
+            val obj = XposedHelpers.getObjectField(nmsInstance, "mService")
+            if (obj != null) return obj
+        }
+        // Fallback: scan declared fields along class hierarchy for an INotificationManager implementation
+        var cls: Class<*>? = nmsInstance.javaClass
+        while (cls != null && cls != Any::class.java) {
+            for (field in cls.declaredFields) {
+                runCatching {
+                    field.isAccessible = true
+                    val v = field.get(nmsInstance) ?: return@runCatching
+                    val ifaces = v.javaClass.interfaces
+                    if (ifaces.any { it.name == "android.app.INotificationManager" } ||
+                        v.javaClass.superclass?.name == "android.app.INotificationManager\$Stub"
+                    ) {
+                        return v
+                    }
+                }
+            }
+            cls = cls.superclass
+        }
+        return null
+    }
+
+    private fun createToastInterceptor(): XC_MethodHook = object : XC_MethodHook() {
+        override fun beforeHookedMethod(param: MethodHookParam) {
+            val method = param.method as? Method ?: return
+            val paramTypes = method.parameterTypes
+            if (paramTypes.size < 4) return
+
+            val ctx = cachedNmsContext ?: extractNmsContext(param.thisObject) ?: return
+            ensureInitialized(ctx)
+
+            // Fast-path pass-through when VRLauncher is not actively running in VR foreground
+            val now = System.currentTimeMillis()
+            if (!isVrSessionActive(ctx, now)) return
+
+            var pkg: String? = null
+            var text: CharSequence? = null
+            var hasCustomCallback = false
+            var duration = 0
+            var seenFirstInt = false
+
+            for (i in paramTypes.indices) {
+                val declaredType = paramTypes[i]
+                val arg = param.args.getOrNull(i)
+                when {
+                    pkg == null && declaredType == String::class.java -> {
+                        pkg = arg as? String
+                    }
+                    text == null && declaredType == CharSequence::class.java -> {
+                        text = arg as? CharSequence
+                    }
+                    declaredType.name == "android.app.ITransientNotification" -> {
+                        if (arg != null) hasCustomCallback = true
+                    }
+                    !seenFirstInt && (declaredType == Int::class.javaPrimitiveType || declaredType == Int::class.javaObjectType) -> {
+                        duration = (arg as? Int) ?: 0
+                        seenFirstInt = true
+                    }
+                }
+            }
+
+            // Never intercept VRLauncher's own Toasts
+            if (pkg == VrToastContract.VR_LAUNCHER_PACKAGE) return
+
+            val textStr = text?.toString()?.trim().orEmpty()
+            val isCustom = textStr.isEmpty() && hasCustomCallback
+            if (textStr.isEmpty() && !isCustom) return
+
+            forwardToastToVrLauncher(ctx, pkg.orEmpty(), textStr, duration, isCustom)
+
+            // Suppress Display 0 Toast rendering cleanly (supports both void and boolean return types)
+            val retType = method.returnType
+            if (retType == Boolean::class.javaPrimitiveType || retType == Boolean::class.javaObjectType) {
+                param.result = false
+            } else {
+                param.result = null
+            }
+        }
+    }
+
+    private fun extractNmsContext(instance: Any?): Context? {
+        if (instance == null) return null
         return runCatching {
-            XposedHelpers.callMethod(nmsInstance, "getContext") as? Context
+            XposedHelpers.callMethod(instance, "getContext") as? Context
         }.getOrNull()
     }
 
@@ -158,6 +232,7 @@ class VrToastXposedHook : IXposedHookLoadPackage {
                 cachedActiveUntilMs = Settings.Global.getLong(
                     cr, VrToastContract.SETTINGS_KEY_ACTIVE_UNTIL, 0L
                 )
+                lastSettingsReadMs = System.currentTimeMillis()
                 val uri = Settings.Global.getUriFor(VrToastContract.SETTINGS_KEY_ACTIVE_UNTIL)
                 cr.registerContentObserver(
                     uri,
@@ -169,6 +244,7 @@ class VrToastXposedHook : IXposedHookLoadPackage {
                                 cachedActiveUntilMs = Settings.Global.getLong(
                                     cr, VrToastContract.SETTINGS_KEY_ACTIVE_UNTIL, 0L
                                 )
+                                lastSettingsReadMs = System.currentTimeMillis()
                             } catch (_: Throwable) {
                             } finally {
                                 Binder.restoreCallingIdentity(id)
@@ -186,8 +262,10 @@ class VrToastXposedHook : IXposedHookLoadPackage {
     }
 
     private fun isVrSessionActive(ctx: Context, nowMs: Long): Boolean {
-        if (!observerInitialized.get() && nowMs - lastFallbackPollMs > 1500L) {
-            lastFallbackPollMs = nowMs
+        // Refresh from Settings.Global at most once every 300ms so lease updates are
+        // guaranteed fresh even if ContentObserver ever misses a cross-user/shell write.
+        if (nowMs - lastSettingsReadMs > 300L) {
+            lastSettingsReadMs = nowMs
             val token = Binder.clearCallingIdentity()
             try {
                 cachedActiveUntilMs = Settings.Global.getLong(
