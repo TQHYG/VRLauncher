@@ -89,13 +89,15 @@ class BuiltinPanelRenderer(
 
     fun getSelectedPayload(panelId: String): Any? {
         val regions = regionsByPanel[panelId].orEmpty()
-        val idx = selectedIndexByPanel[panelId] ?: return null
+        if (regions.isEmpty()) return null
+        val idx = (selectedIndexByPanel[panelId] ?: 0).coerceIn(0, regions.lastIndex)
         return regions.getOrNull(idx)?.payload
     }
 
     fun getSelectedRegionId(panelId: String): String? {
         val regions = regionsByPanel[panelId].orEmpty()
-        val idx = selectedIndexByPanel[panelId] ?: return null
+        if (regions.isEmpty()) return null
+        val idx = (selectedIndexByPanel[panelId] ?: 0).coerceIn(0, regions.lastIndex)
         return regions.getOrNull(idx)?.id
     }
 
@@ -466,7 +468,10 @@ class BuiltinPanelRenderer(
                 "十字键选卡片  |  确认键切换/恢复  |  长按 X 关闭并回收虚拟屏与进程"
             )
 
-            val selected = selectedIndexByPanel[panel.id] ?: 0
+            val selected = (selectedIndexByPanel[panel.id] ?: 0).coerceIn(0, runningApps.lastIndex.coerceAtLeast(0))
+            if (runningApps.isNotEmpty()) {
+                selectedIndexByPanel[panel.id] = selected
+            }
             val scrollY = scrollOffsetByPanel[panel.id] ?: 0f
 
             if (runningApps.isEmpty()) {
@@ -543,9 +548,14 @@ class BuiltinPanelRenderer(
                         canvas.drawBitmap(icon, null, ir, null)
                     }
 
-                    val badgeText = if (appPanel.isParked) "已置灰暂停" else "运行中 #${appPanel.displayId}"
-                    val badgeRect = RectF(thumbBox.left + 8f, thumbBox.top + 8f, thumbBox.left + 136f, thumbBox.top + 36f)
-                    fillPaint.color = if (appPanel.isParked) Color.parseColor("#64748B") else theme.accentColor
+                    val badgeText = when {
+                        appPanel.isSelfExited -> "已退出 · 点击重开"
+                        appPanel.isParked -> "已置灰暂停"
+                        else -> "运行中 #${appPanel.displayId}"
+                    }
+                    val badgeW = if (appPanel.isSelfExited) 172f else 136f
+                    val badgeRect = RectF(thumbBox.left + 8f, thumbBox.top + 8f, thumbBox.left + badgeW, thumbBox.top + 36f)
+                    fillPaint.color = if (appPanel.isSelfExited || appPanel.isParked) Color.parseColor("#64748B") else theme.accentColor
                     canvas.drawRoundRect(badgeRect, 10f, 10f, fillPaint)
                     smallPaint.color = Color.WHITE
                     canvas.drawText(badgeText, badgeRect.left + 10f, badgeRect.top + 25f, smallPaint)

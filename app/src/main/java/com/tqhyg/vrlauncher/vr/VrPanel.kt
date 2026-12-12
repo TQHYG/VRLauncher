@@ -33,12 +33,11 @@ class VrPanel(
     var surfaceTexture: SurfaceTexture? = null
     var surface: Surface? = null
 
-    /** Assigned VirtualDisplay ID for THIRD_PARTY_APP panels (-1 for built-in Canvas panels). */
+    /** Assigned VirtualDisplay ID for THIRD_PARTY_APP panels (-1 when not active or already reclaimed). */
+    @Volatile
     var displayId: Int = -1
 
-    /**
-     * Current logical rotation of the VirtualDisplay (Surface.ROTATION_0..3: 0, 1=90°, 2=180°, 3=270°).
-     */
+    /** Current logical rotation of the VirtualDisplay (Surface.ROTATION_0..3). */
     @Volatile
     var displayRotation: Int = 0
 
@@ -55,12 +54,28 @@ class VrPanel(
     var targetLandscapeFactor: Float = if (widthPx >= heightPx) 1f else 0f
 
     /** True when this 3rd-party app exceeded maxActiveApps (grayed out in tile arc). */
+    @Volatile
     var isParked: Boolean = false
+
+    /**
+     * True when the 3rd-party app exited itself (e.g., via Back key).
+     * Its VirtualDisplay and 3D panel are reclaimed immediately, while a Recents card remains in App Switcher.
+     */
+    @Volatile
+    var isSelfExited: Boolean = false
+
+    /** Timestamp of last launch/relaunch (grace period before checking self-exit). */
+    @Volatile
+    var launchTimeMs: Long = System.currentTimeMillis()
+
+    /** Consecutive polls observing 0 active Activities on this panel's VirtualDisplay. */
+    @Volatile
+    var emptyActivityChecks: Int = 0
 
     /** Last timestamp this panel was focused or interacted with (for LRU pausing). */
     var lastUsedMs: Long = System.currentTimeMillis()
 
-    /** Virtual mouse cursor position normalized in [0f, 1f] (0,0 = top-left, 1,1 = bottom-right). */
+    /** Virtual mouse cursor position normalized in [0f, 1f]. */
     var cursorU: Float = 0.5f
     var cursorV: Float = 0.5f
 
@@ -72,7 +87,6 @@ class VrPanel(
     var currentScale: Float = 1f
     var targetScale: Float = 1f
 
-    /** Texture coordinate transform matrix updated by SurfaceTexture. */
     val texMatrix = FloatArray(16).apply {
         android.opengl.Matrix.setIdentityM(this, 0)
     }
@@ -101,12 +115,10 @@ class VrPanel(
     val aspectRatio: Float
         get() = effectiveWidthPx.toFloat() / effectiveHeightPx.coerceAtLeast(1).toFloat()
 
-    /** Called when Display.getRotation() changes on a 3rd-party app (e.g., Bilibili fullscreen). */
     fun applyDisplayRotation(newRot: Int) {
         val norm = ((newRot % 4) + 4) % 4
         if (norm == displayRotation) return
         val deltaSteps = ((norm - displayRotation) + 4) % 4
-        // Start from the old visual angle and smoothly spring to 0°!
         currentRollDeg += when (deltaSteps) {
             1 -> -90f
             3 -> 90f
@@ -132,7 +144,7 @@ class VrPanel(
     }
 
     fun updateTextureIfReady() {
-        if (isParked) return
+        if (isParked || isSelfExited) return
         val st = surfaceTexture ?: return
         if (frameAvailable.compareAndSet(true, false)) {
             runCatching {

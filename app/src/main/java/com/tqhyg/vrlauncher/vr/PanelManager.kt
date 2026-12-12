@@ -28,7 +28,7 @@ import kotlin.math.roundToInt
 /**
  * Coordinates all VR panels, 3D card flip (App Launcher <-> Settings),
  * wide LT Radial Wheel with separate D-Pad & ABXY wings, flying HUD bars,
- * Soft Keyboard, auto-rotation polling, and safe VirtualDisplay lifecycle.
+ * Soft Keyboard, auto-rotation polling, self-exit auto-reclaim, and safe VirtualDisplay lifecycle.
  */
 class PanelManager(
     private val context: Context,
@@ -48,14 +48,17 @@ class PanelManager(
     val settingsPanel = VrPanel("builtin_settings", PanelType.SETTINGS, "设置", 1280, 720)
     val controlCenterPanel = VrPanel("builtin_control_center", PanelType.CONTROL_CENTER, "控制中心", 1280, 720)
 
-    // Persistent floating HUD bars, Soft Keyboard & wide LT Radial Wheel (with left/right shortcut wings)
     val topStatusBarPanel = VrPanel("hud_top_status", PanelType.TOP_STATUS_BAR, "状态栏", 1280, 104)
     val bottomHintBarPanel = VrPanel("hud_bottom_hint", PanelType.BOTTOM_HINT_BAR, "操作提示", 1280, 92)
     val softKeyboardPanel = VrPanel("hud_soft_keyboard", PanelType.SOFT_KEYBOARD, "软键盘", 1280, 500)
     val radialWheelPanel = VrPanel("hud_radial_wheel", PanelType.RADIAL_WHEEL, "快捷轮盘", 1680, 840)
 
+    /** All recent/running 3rd-party app panels (includes active, paused, and self-exited Recents cards). */
     val thirdPartyPanels = CopyOnWriteArrayList<VrPanel>()
+
+    /** Queues processed strictly on the OpenGL render thread. */
     val pendingGlInitPanels = CopyOnWriteArrayList<VrPanel>()
+    private val pendingGlReleasePanels = CopyOnWriteArrayList<VrPanel>()
 
     @Volatile
     var installedApps: List<AppInfo> = emptyList()
@@ -135,11 +138,15 @@ class PanelManager(
         }.start()
     }
 
+    /**
+     * Self-exited apps have their VirtualDisplay & 3D panel reclaimed immediately (no black tile in arc),
+     * while staying in `thirdPartyPanels` so they remain visible as recent cards in App Switcher.
+     */
     fun getVisiblePanels(): List<VrPanel> {
         val list = mutableListOf<VrPanel>()
         list.add(appListPanel)
         list.add(appSwitcherPanel)
-        list.addAll(thirdPartyPanels)
+        list.addAll(thirdPartyPanels.filter { !it.isSelfExited })
         if (showControlCenter) {
             list.add(controlCenterPanel)
         }
@@ -162,7 +169,6 @@ class PanelManager(
         }
     }
 
-    /** Triggers a crisp scale-in pop animation on the App Launcher card (for alphabet picker transitions). */
     fun triggerAppListZoom() {
         appListPanel.currentScale = 0.84f
         appListPanel.needsCanvasRedraw = true
@@ -198,6 +204,10 @@ class PanelManager(
     }
 
     fun focusPanel(panel: VrPanel) {
+        if (panel.isSelfExited) {
+            relaunchSelfExitedPanel(panel)
+            return
+        }
         if (panel.isParked) {
             resumeAppPanel(panel)
         }
@@ -283,10 +293,6 @@ class PanelManager(
         }
     }
 
-    /**
-     * 8 non-distance wheel sectors:
-     * 0=回到主页, 1=常用应用1, 2=应用切换器, 3=软键盘, 4=控制中心, 5=全景概览, 6=视角回正, 7=常用应用2
-     */
     fun executeRadialWheelSector(idx: Int, onRecenterView: () -> Unit) {
         when (idx) {
             0 -> focusHome()
@@ -403,8 +409,12 @@ class PanelManager(
         val existing = thirdPartyPanels.firstOrNull { it.appInfo?.packageName == app.packageName }
         if (existing != null) {
             overviewMode = false
-            focusPanel(existing)
-            showToast("已切换至 ${app.label}")
+            if (existing.isSelfExited) {
+                relaunchSelfExitedPanel(existing)
+            } else {
+                focusPanel(existing)
+                showToast("已切换至 ${app.label}")
+            }
             return
         }
 
@@ -431,6 +441,28 @@ class PanelManager(
         showToast("正在虚拟屏(${w}x${h})启动 ${app.label}...")
     }
 
+    private fun relaunchSelfExitedPanel(panel: VrPanel) {
+        enforceConcurrencyLimit(reservingOneSlot = true)
+        pendingGlReleasePanels.remove(panel)
+        panel.isSelfExited = false
+        panel.isParked = false
+        panel.displayId = -1
+        panel.displayRotation = 0
+        panel.emptyActivityChecks = 0
+        panel.launchTimeMs = System.currentTimeMillis()
+        panel.lastUsedMs = System.currentTimeMillis()
+        panel.targetLandscapeFactor = if (panel.widthPx >= panel.heightPx) 1f else 0f
+        pendingGlInitPanels.add(panel)
+        overviewMode = false
+        focusedPanelId = panel.id
+        appListPanel.needsCanvasRedraw = true
+        appSwitcherPanel.needsCanvasRedraw = true
+        topStatusBarPanel.needsCanvasRedraw = true
+        bottomHintBarPanel.needsCanvasRedraw = true
+        updateLayoutTargets()
+        showToast("正在重新启动 ${panel.title}...")
+    }
+
     private fun resumeAppPanel(panel: VrPanel) {
         if (!panel.isParked) return
         enforceConcurrencyLimit(reservingOneSlot = true)
@@ -446,7 +478,7 @@ class PanelManager(
     fun enforceConcurrencyLimit(reservingOneSlot: Boolean = false) {
         val maxActive = prefs.maxActiveApps.coerceAtLeast(1)
         val allowed = if (reservingOneSlot) (maxActive - 1).coerceAtLeast(0) else maxActive
-        val activeApps = thirdPartyPanels.filter { !it.isParked }.sortedBy { it.lastUsedMs }
+        val activeApps = thirdPartyPanels.filter { !it.isParked && !it.isSelfExited }.sortedBy { it.lastUsedMs }
         val toPauseCount = activeApps.size - allowed
         if (toPauseCount > 0) {
             for (i in 0 until toPauseCount) {
@@ -460,16 +492,29 @@ class PanelManager(
         }
     }
 
+    /**
+     * Closes and removes an app card from App Switcher AND Android's system Recents.
+     * Completely safe even if the app already self-exited and its VirtualDisplay was already reclaimed!
+     */
     fun closeAndKillAppPanel(panel: VrPanel) {
         thirdPartyPanels.remove(panel)
+        pendingGlInitPanels.remove(panel)
         val pkg = panel.appInfo?.packageName
         val did = panel.displayId
-        if (did >= 0) {
-            Thread {
-                runCatching { privilegeManager.service?.releaseVirtualDisplay(did, pkg) }
-            }.start()
-        }
-        panel.releaseGlSurface()
+        panel.displayId = -1
+        panel.isSelfExited = true
+        pendingGlReleasePanels.add(panel)
+
+        Thread {
+            val svc = privilegeManager.service ?: return@Thread
+            if (did >= 0) {
+                runCatching { svc.releaseVirtualDisplay(did, pkg) }
+            } else if (!pkg.isNullOrBlank()) {
+                // VirtualDisplay was already reclaimed (self-exited app): only remove from Android Recents & kill
+                runCatching { svc.removeAppFromRecentsAndKill(pkg) }
+            }
+        }.start()
+
         if (focusedPanelId == panel.id) {
             focusPanel(appSwitcherPanel)
         }
@@ -477,7 +522,7 @@ class PanelManager(
         appSwitcherPanel.needsCanvasRedraw = true
         topStatusBarPanel.needsCanvasRedraw = true
         updateLayoutTargets()
-        showToast("已关闭并回收 ${panel.title}")
+        showToast("已彻底关闭并清理 ${panel.title}")
     }
 
     fun processGlInitializations() {
@@ -488,9 +533,17 @@ class PanelManager(
             it.initGlSurfaceOnRenderThread()
         }
 
+        // Safely release GL surfaces queued for reclamation on the GL thread
+        val toRelease = pendingGlReleasePanels.toList()
+        for (p in toRelease) {
+            pendingGlReleasePanels.remove(p)
+            p.releaseGlSurface()
+        }
+
         val pending = pendingGlInitPanels.toList()
         for (panel in pending) {
             pendingGlInitPanels.remove(panel)
+            if (panel.isSelfExited) continue
             panel.initGlSurfaceOnRenderThread()
             val surface = panel.surface ?: continue
             val app = panel.appInfo ?: continue
@@ -512,6 +565,8 @@ class PanelManager(
 
                 if (displayId >= 0) {
                     panel.displayId = displayId
+                    panel.launchTimeMs = System.currentTimeMillis()
+                    panel.emptyActivityChecks = 0
                     runCatching { svc.setDisplayImePolicy(displayId, prefs.imeDisplayPolicy) }
                     val launched = runCatching {
                         svc.launchAppOnDisplay(app.packageName, app.activityName, displayId)
@@ -533,10 +588,11 @@ class PanelManager(
     fun pollSystemStatusIfNeeded() {
         val now = System.currentTimeMillis()
 
+        // 1. Fast rotation polling (~350ms)
         if (now - lastRotationPollMs >= 350L) {
             lastRotationPollMs = now
             val svc = privilegeManager.service
-            val activeApps = thirdPartyPanels.filter { !it.isParked && it.displayId >= 0 }
+            val activeApps = thirdPartyPanels.filter { !it.isSelfExited && !it.isParked && it.displayId >= 0 }
             if (svc != null && activeApps.isNotEmpty()) {
                 Thread {
                     for (p in activeApps) {
@@ -550,6 +606,7 @@ class PanelManager(
             }
         }
 
+        // 2. Normal status + self-exit detection (~1.2s)
         if (now - lastStatusPollMs < 1200L) return
         lastStatusPollMs = now
 
@@ -557,10 +614,39 @@ class PanelManager(
         mediaVolumePct = readSystemMediaVolumePct()
         topStatusBarPanel.needsCanvasRedraw = true
         val svc = privilegeManager.service ?: return
+        val candidates = thirdPartyPanels.filter { !it.isSelfExited && it.displayId >= 0 }
         Thread {
             runCatching {
                 wifiOn = svc.isWifiEnabled
                 btOn = svc.isBluetoothEnabled
+            }
+            for (p in candidates) {
+                if (now - p.launchTimeMs < 4500L) continue
+                val did = p.displayId
+                if (did < 0 || p.isSelfExited) continue
+                val hasActivity = runCatching { svc.hasActiveActivityOnDisplay(did) }.getOrDefault(true)
+                if (!hasActivity) {
+                    p.emptyActivityChecks++
+                    if (p.emptyActivityChecks >= 2 && !p.isSelfExited) {
+                        p.isSelfExited = true
+                        p.isParked = true
+                        p.displayId = -1
+                        pendingGlReleasePanels.add(p)
+                        runCatching { svc.releaseVirtualDisplay(did, null) }
+                        mainHandler.post {
+                            if (focusedPanelId == p.id) {
+                                focusPanel(appListPanel)
+                            }
+                            appSwitcherPanel.needsCanvasRedraw = true
+                            topStatusBarPanel.needsCanvasRedraw = true
+                            appListPanel.needsCanvasRedraw = true
+                            updateLayoutTargets()
+                            showToast("${p.title} 已退出，已自动回收虚拟屏")
+                        }
+                    }
+                } else {
+                    p.emptyActivityChecks = 0
+                }
             }
         }.start()
     }
@@ -575,8 +661,8 @@ class PanelManager(
     }
 
     fun redrawDirtyBuiltinPanels() {
-        val activeCount = thirdPartyPanels.count { !it.isParked }
-        val pausedCount = thirdPartyPanels.count { it.isParked }
+        val activeCount = thirdPartyPanels.count { !it.isParked && !it.isSelfExited }
+        val pausedCount = thirdPartyPanels.count { it.isParked && !it.isSelfExited }
 
         if (appListPanel.needsCanvasRedraw) {
             builtinRenderer.renderAppList(
@@ -756,15 +842,15 @@ class PanelManager(
             )
             PanelType.APP_SWITCHER -> listOf(
                 BuiltinPanelRenderer.HintChip("D-PAD", "选卡片"),
-                BuiltinPanelRenderer.HintChip(confirm, "切换/恢复"),
-                BuiltinPanelRenderer.HintChip("长按X", "关闭回收"),
+                BuiltinPanelRenderer.HintChip(confirm, "切换/重开"),
+                BuiltinPanelRenderer.HintChip("长按X", "彻底关闭"),
                 BuiltinPanelRenderer.HintChip("LB/RB", "切面板"),
                 BuiltinPanelRenderer.HintChip("LT", "轮盘")
             )
             PanelType.THIRD_PARTY_APP -> listOf(
-                BuiltinPanelRenderer.HintChip("LS+RT", "点击"),
-                BuiltinPanelRenderer.HintChip("RS", "滚动/回正"),
+                BuiltinPanelRenderer.HintChip(confirm, "确认"),
                 BuiltinPanelRenderer.HintChip(back, "返回"),
+                BuiltinPanelRenderer.HintChip("X", "菜单键"),
                 BuiltinPanelRenderer.HintChip("Y", "软键盘"),
                 BuiltinPanelRenderer.HintChip("LB/RB", "切面板"),
                 BuiltinPanelRenderer.HintChip("LT", "轮盘")
@@ -861,6 +947,7 @@ class PanelManager(
         }
         thirdPartyPanels.forEach { it.releaseGlSurface() }
         thirdPartyPanels.clear()
+        pendingGlReleasePanels.clear()
     }
 
     companion object {

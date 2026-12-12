@@ -10,6 +10,12 @@ interface IVrPrivilegedService {
     void releaseVirtualDisplay(int displayId, String killPackage);
     void releaseAllVirtualDisplaysKeepApps();
 
+    /** Removes package tasks from Android Recents and force-stops the package (safe even if VirtualDisplay is already released). */
+    void removeAppFromRecentsAndKill(String packageName);
+
+    /** Returns true if at least one Activity is currently alive on the specified VirtualDisplay. */
+    boolean hasActiveActivityOnDisplay(int displayId);
+
     /** Returns Surface.ROTATION_0..3 (0, 1=90, 2=180, 3=270) of a VirtualDisplay. */
     int getDisplayRotation(int displayId);
 

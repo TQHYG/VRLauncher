@@ -25,6 +25,12 @@ class VrShizukuService : IVrPrivilegedService.Stub {
 
     override fun releaseAllVirtualDisplaysKeepApps() = impl.releaseAllVirtualDisplaysKeepApps()
 
+    override fun removeAppFromRecentsAndKill(packageName: String?) =
+        impl.removeAppFromRecentsAndKill(packageName)
+
+    override fun hasActiveActivityOnDisplay(displayId: Int): Boolean =
+        impl.hasActiveActivityOnDisplay(displayId)
+
     override fun launchAppOnDisplay(packageName: String, activityName: String, displayId: Int): Boolean =
         impl.launchAppOnDisplay(packageName, activityName, displayId)
 

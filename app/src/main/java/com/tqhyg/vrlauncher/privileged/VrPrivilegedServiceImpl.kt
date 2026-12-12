@@ -1,6 +1,7 @@
 package com.tqhyg.vrlauncher.privileged
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Context
@@ -50,18 +51,12 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
         }
         val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return -1
 
-        // Intentionally OMIT VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL (1 << 8)
-        // so that releasing a VirtualDisplay preserves running apps and moves them to default display.
         val baseFlags =
             DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
                 VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
                 VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT
 
-        // Do NOT set VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP (1 << 11):
-        // Putting virtual displays in a separate DisplayGroup leaves them in STATE_OFF (mCurrentLayerStack=-1)
-        // on Android 14-16 / ColorOS 16, causing SurfaceFlinger to never composite frames (black screen).
-        // Keeping them in Display Group 0 inherits Display 0's STATE_ON automatically.
         val fullTrustedFlags =
             baseFlags or
                 VIRTUAL_DISPLAY_FLAG_TRUSTED or
@@ -92,10 +87,10 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
     }
 
     override fun releaseVirtualDisplay(displayId: Int, killPackage: String?) {
-        // If closing/killing an app, force-stop BEFORE releasing the VirtualDisplay!
-        // Otherwise Android moves the still-alive Activity to Display 0 (flashing over VRSpaceActivity).
+        // Remove from Android Recents & force-stop BEFORE releasing the VirtualDisplay
+        // so Android never flashes the dying Activity onto Display 0.
         if (!killPackage.isNullOrBlank()) {
-            execShell("am force-stop $killPackage")
+            removeAppFromRecentsAndKill(killPackage)
             try { Thread.sleep(60) } catch (_: InterruptedException) {}
         }
         val vd = virtualDisplays.remove(displayId)
@@ -107,13 +102,93 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
         }
     }
 
+    override fun removeAppFromRecentsAndKill(packageName: String?) {
+        if (packageName.isNullOrBlank()) return
+        // 1. Remove matching task cards from Android's system Recents via ActivityTaskManager reflection
+        val removedIds = HashSet<Int>()
+        runCatching {
+            val atmClass = Class.forName("android.app.ActivityTaskManager")
+            val atm = atmClass.getMethod("getService").invoke(null)
+            if (atm != null) {
+                val getRecent = atm.javaClass.getMethod(
+                    "getRecentTasks",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                )
+                val parceled = getRecent.invoke(atm, 60, 0x3, 0)
+                val list = parceled?.javaClass?.getMethod("getList")?.invoke(parceled) as? List<*>
+                val removeTask = atm.javaClass.getMethod("removeTask", Int::class.javaPrimitiveType)
+                list?.forEach { item ->
+                    val info = item as? ActivityManager.RecentTaskInfo ?: return@forEach
+                    val matches = info.baseActivity?.packageName == packageName ||
+                        info.topActivity?.packageName == packageName ||
+                        info.origActivity?.packageName == packageName ||
+                        info.baseIntent?.component?.packageName == packageName ||
+                        info.baseIntent?.`package` == packageName
+                    if (matches && info.persistentId >= 0) {
+                        runCatching { removeTask.invoke(atm, info.persistentId) }
+                        removedIds.add(info.persistentId)
+                    }
+                }
+            }
+        }
+
+        // 2. Shell fallback: parse remaining task IDs from `dumpsys activity recents` and remove them
+        runCatching {
+            val out = execShellOutput("dumpsys activity recents")
+            val taskRegex = Regex("""Task\{[^\n]*#(\d+)[^\n]*\}""")
+            for (line in out.lineSequence()) {
+                if (line.contains(packageName) && line.contains("Task{")) {
+                    val m = taskRegex.find(line)
+                    val tid = m?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    if (tid != null && tid !in removedIds) {
+                        removedIds.add(tid)
+                        execShell("am task remove $tid 2>/dev/null || cmd activity task remove $tid 2>/dev/null")
+                    }
+                }
+            }
+        }
+
+        // 3. Force-stop process cleanly
+        execShell("am force-stop $packageName")
+        Log.i("VRLauncherDiag", "removeAppFromRecentsAndKill($packageName) removedTasks=$removedIds")
+    }
+
+    override fun hasActiveActivityOnDisplay(displayId: Int): Boolean {
+        if (displayId < 0 || !virtualDisplays.containsKey(displayId)) return false
+        val out = execShellOutput("dumpsys activity activities")
+        if (out.isBlank()) return true // fail-safe if dumpsys returned empty
+        val marker = "Display #$displayId "
+        val markerParen = "Display #$displayId("
+        var inTargetDisplay = false
+        for (line in out.lineSequence()) {
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("Display #")) {
+                if (inTargetDisplay) {
+                    // Entered next display section without seeing any ActivityRecord
+                    return false
+                }
+                if (trimmed.startsWith(marker) || trimmed.startsWith(markerParen)) {
+                    inTargetDisplay = true
+                }
+                continue
+            }
+            if (inTargetDisplay) {
+                if (trimmed.contains("ActivityRecord{") || trimmed.contains("Hist #")) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     override fun getDisplayRotation(displayId: Int): Int {
         val vd = virtualDisplays[displayId] ?: return 0
         return runCatching { vd.display?.rotation ?: 0 }.getOrDefault(0)
     }
 
     override fun setDisplayImePolicy(displayId: Int, policy: Int): Boolean {
-        // Policy: 0 = LOCAL (render IME inside virtual display), 1 = FALLBACK (Display 0), 2 = HIDE
         val reflected = runCatching {
             val wmg = Class.forName("android.view.WindowManagerGlobal")
             val wm = wmg.getMethod("getWindowManagerService").invoke(null) ?: return@runCatching false
@@ -158,15 +233,16 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
             val ctx = resolveContext() ?: return false
             val intent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
-                setComponent(ComponentName(packageName, activityName))
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                component = ComponentName(packageName, activityName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
             }
-            val options = ActivityOptions.makeBasic()
-            options.launchDisplayId = displayId
+            val options = ActivityOptions.makeBasic().apply {
+                launchDisplayId = displayId
+            }
             ctx.startActivity(intent, options.toBundle())
             true
         } catch (t: Throwable) {
-            Log.e(TAG, "Fallback launchAppOnDisplay failed for $packageName on display $displayId", t)
+            Log.e(TAG, "Failed to launch $packageName/$activityName on display $displayId", t)
             false
         }
     }
@@ -179,33 +255,10 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
         downTime: Long
     ): Boolean {
         val now = SystemClock.uptimeMillis()
-        val effectiveDownTime = if (downTime > 0L) downTime else now
-        val props = arrayOf(MotionEvent.PointerProperties().apply {
-            id = 0
-            toolType = MotionEvent.TOOL_TYPE_FINGER
-        })
-        val coords = arrayOf(MotionEvent.PointerCoords().apply {
-            this.x = x
-            this.y = y
-            pressure = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) 0f else 1f
-            size = 0.05f
-        })
-        val event = MotionEvent.obtain(
-            effectiveDownTime,
-            now,
-            action,
-            1,
-            props,
-            coords,
-            0,
-            0,
-            1.0f,
-            1.0f,
-            0,
-            0,
-            InputDevice.SOURCE_TOUCHSCREEN,
-            0
-        )
+        val dt = if (downTime > 0L) downTime else now
+        val event = MotionEvent.obtain(dt, now, action, x, y, 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
         return try {
             injectInputEventForDisplay(event, displayId)
         } finally {
@@ -225,16 +278,8 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
     ): Boolean {
         val now = SystemClock.uptimeMillis()
         val event = KeyEvent(
-            now,
-            now,
-            action,
-            keyCode,
-            0,
-            metaState,
-            -1,
-            0,
-            KeyEvent.FLAG_FROM_SYSTEM,
-            InputDevice.SOURCE_KEYBOARD or InputDevice.SOURCE_DPAD
+            now, now, action, keyCode, 0, metaState,
+            -1, 0, 0, InputDevice.SOURCE_KEYBOARD
         )
         return injectInputEventForDisplay(event, displayId)
     }
@@ -258,20 +303,8 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
             setAxisValue(MotionEvent.AXIS_HSCROLL, hScroll)
         })
         val event = MotionEvent.obtain(
-            now,
-            now,
-            MotionEvent.ACTION_SCROLL,
-            1,
-            props,
-            coords,
-            0,
-            0,
-            1.0f,
-            1.0f,
-            0,
-            0,
-            InputDevice.SOURCE_MOUSE,
-            0
+            now, now, MotionEvent.ACTION_SCROLL, 1, props, coords,
+            0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_MOUSE, 0
         )
         return try {
             injectInputEventForDisplay(event, displayId)
@@ -414,7 +447,6 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
         private const val VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH = 1 shl 6
         private const val VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT = 1 shl 7
         private const val VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 shl 10
-        private const val VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP = 1 shl 11
         private const val VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED = 1 shl 12
     }
 }
