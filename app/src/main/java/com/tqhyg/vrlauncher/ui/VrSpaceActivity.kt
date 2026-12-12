@@ -12,6 +12,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.tqhyg.vrlauncher.data.VrPreferences
 import com.tqhyg.vrlauncher.data.VrTheme
+import com.tqhyg.vrlauncher.input.GamepadMapping
 import com.tqhyg.vrlauncher.input.XboxInputController
 import com.tqhyg.vrlauncher.notification.VrNotificationListener
 import com.tqhyg.vrlauncher.privileged.IGamepadCallback
@@ -22,15 +23,11 @@ import com.tqhyg.vrlauncher.vr.PanelManager
 import com.tqhyg.vrlauncher.vr.VrSceneRenderer
 import kotlinx.coroutines.launch
 
-/**
- * Fullscreen stereo VR desktop Activity powered by Google Cardboard OSS SDK.
- * Exclusively grabs Bluetooth Xbox controller via EVIOCGRAB (Root) so 3rd-party VirtualDisplay
- * apps can never steal controller ownership from VRLauncher.
- */
 class VrSpaceActivity : AppCompatActivity() {
 
     private lateinit var prefs: VrPreferences
     private lateinit var themePalette: VrTheme
+    private lateinit var gamepadMapping: GamepadMapping
     private lateinit var privilegeManager: PrivilegeManager
     private lateinit var cardboard: CardboardNative
     private lateinit var panelManager: PanelManager
@@ -38,20 +35,17 @@ class VrSpaceActivity : AppCompatActivity() {
     private lateinit var glSurfaceView: GLSurfaceView
 
     private val gamepadCallback = object : IGamepadCallback.Stub() {
-        override fun onGamepadKey(keyCode: Int, action: Int) {
-            inputController.onEvdevKey(keyCode, action)
+        override fun onRawEvdevKey(linuxCode: Int, value: Int) {
+            inputController.onRawEvdevKey(linuxCode, value)
         }
 
-        override fun onGamepadMotion(
-            lx: Float,
-            ly: Float,
-            rx: Float,
-            ry: Float,
-            rt: Float,
-            hatX: Int,
-            hatY: Int
+        override fun onRawEvdevAxis(
+            linuxCode: Int,
+            normCentered: Float,
+            normTrigger: Float,
+            rawValue: Int
         ) {
-            inputController.onEvdevMotion(lx, ly, rx, ry, rt, hatX, hatY)
+            inputController.onRawEvdevAxis(linuxCode, normCentered, normTrigger, rawValue)
         }
 
         override fun onGamepadGrabStateChanged(grabbed: Boolean, deviceName: String?) {
@@ -70,6 +64,7 @@ class VrSpaceActivity : AppCompatActivity() {
 
         prefs = VrPreferences(this)
         themePalette = VrTheme(this, prefs)
+        gamepadMapping = GamepadMapping(this)
         privilegeManager = PrivilegeManager(this)
         cardboard = CardboardNative(this)
 
@@ -90,6 +85,7 @@ class VrSpaceActivity : AppCompatActivity() {
 
         inputController = XboxInputController(
             prefs = prefs,
+            mapping = gamepadMapping,
             privilegeManager = privilegeManager,
             panelManager = panelManager,
             onRecenterView = { cardboard.recenter() }
@@ -157,7 +153,6 @@ class VrSpaceActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        // Release EVIOCGRAB while backgrounded so user can use controller outside VRLauncher
         stopExclusiveGamepadGrab()
         glSurfaceView.onPause()
         cardboard.pause()

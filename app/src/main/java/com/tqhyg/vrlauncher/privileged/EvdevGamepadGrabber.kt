@@ -3,11 +3,6 @@ package com.tqhyg.vrlauncher.privileged
 import android.util.Log
 import androidx.annotation.Keep
 
-/**
- * JNI wrapper for libvrlauncher_evdev.so.
- * Exclusively grabs Bluetooth Xbox/gamepad /dev/input/event* via EVIOCGRAB when running as Root
- * so focused 3rd-party VirtualDisplay apps can NEVER steal controller input from VRLauncher.
- */
 @Keep
 class EvdevGamepadGrabber {
 
@@ -27,13 +22,13 @@ class EvdevGamepadGrabber {
     }
 
     @Keep
-    fun onEvdevKey(keyCode: Int, action: Int) {
-        runCatching { callback?.onGamepadKey(keyCode, action) }
+    fun onRawEvdevKey(linuxCode: Int, value: Int) {
+        runCatching { callback?.onRawEvdevKey(linuxCode, value) }
     }
 
     @Keep
-    fun onEvdevMotion(lx: Float, ly: Float, rx: Float, ry: Float, rt: Float, hatX: Int, hatY: Int) {
-        runCatching { callback?.onGamepadMotion(lx, ly, rx, ry, rt, hatX, hatY) }
+    fun onRawEvdevAxis(linuxCode: Int, normCentered: Float, normTrigger: Float, rawValue: Int) {
+        runCatching { callback?.onRawEvdevAxis(linuxCode, normCentered, normTrigger, rawValue) }
     }
 
     @Keep

@@ -64,6 +64,18 @@
             </intent-filter>
         </activity>
 
+        <!-- 2D Gamepad Key-Binding & Live Testing screen -->
+        <activity
+            android:name=".ui.GamepadConfigActivity"
+            android:exported="true"
+            android:label="@string/gamepad_config_title"
+            android:theme="@style/Theme.VRLauncher">
+            <intent-filter>
+                <action android:name="com.tqhyg.vrlauncher.ACTION_OPEN_GAMEPAD_CONFIG" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- Fullscreen Stereo VR Space Activity -->
         <activity
             android:name=".ui.VrSpaceActivity"

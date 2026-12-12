@@ -16,19 +16,19 @@ import com.tqhyg.vrlauncher.vr.VrPanel
 import kotlin.math.abs
 
 /**
- * Handles Xbox Bluetooth gamepad input from BOTH:
- * 1) Primary: kernel-level exclusive EVIOCGRAB stream (immune to 3rd-party VirtualDisplay focus stealing!)
+ * Handles Xbox Bluetooth gamepad input using user-calibrated GamepadMapping from:
+ * 1) Primary: kernel-level exclusive EVIOCGRAB raw evdev stream (immune to VirtualDisplay focus stealing!)
  * 2) Fallback: Activity KeyEvent/MotionEvent (when running without Root / evdev access)
  */
 class XboxInputController(
     private val prefs: VrPreferences,
+    private val mapping: GamepadMapping,
     private val privilegeManager: PrivilegeManager,
     private val panelManager: PanelManager,
     private val onRecenterView: () -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /** When true, events arrive exclusively via EVIOCGRAB; Activity key/motion fallbacks are ignored. */
     @Volatile
     var evdevGrabActive: Boolean = false
 
@@ -69,73 +69,111 @@ class XboxInputController(
         }
     }
 
-    // ==================== PRIMARY: EVIOCGRAB CALLBACKS ====================
+    // ==================== PRIMARY: RAW EVDEV + USER-CALIBRATED MAPPING ====================
 
-    fun onEvdevKey(keyCode: Int, action: Int) {
+    fun onRawEvdevKey(linuxCode: Int, value: Int) {
+        val isDown = value == 1
+        // Handle digital DPAD keys directly if controller emits them
+        when (linuxCode) {
+            544 -> { if (isDown) mainHandler.post { handleDpad(0, -1, KeyEvent.KEYCODE_DPAD_UP) }; return }
+            545 -> { if (isDown) mainHandler.post { handleDpad(0, 1, KeyEvent.KEYCODE_DPAD_DOWN) }; return }
+            546 -> { if (isDown) mainHandler.post { handleDpad(-1, 0, KeyEvent.KEYCODE_DPAD_LEFT) }; return }
+            547 -> { if (isDown) mainHandler.post { handleDpad(1, 0, KeyEvent.KEYCODE_DPAD_RIGHT) }; return }
+        }
+
+        val action = mapping.findActionForKey(linuxCode) ?: return
         mainHandler.post {
-            if (action == KeyEvent.ACTION_DOWN) {
-                handleKeyDownInternal(keyCode, repeatCount = 0)
-            } else if (action == KeyEvent.ACTION_UP) {
-                handleKeyUpInternal(keyCode)
+            if (isDown) dispatchActionDown(action) else dispatchActionUp(action)
+        }
+    }
+
+    fun onRawEvdevAxis(linuxCode: Int, normCentered: Float, normTrigger: Float, rawValue: Int) {
+        val matches = mapping.findActionsForAxis(linuxCode)
+        for ((action, binding) in matches) {
+            val signed = if (binding.inverted) -normCentered else normCentered
+            when (action) {
+                GamepadAction.AXIS_LX -> leftStickX = applyDeadzone(signed)
+                GamepadAction.AXIS_LY -> leftStickY = applyDeadzone(signed)
+                GamepadAction.AXIS_RX -> rightStickX = applyDeadzone(signed)
+                GamepadAction.AXIS_RY -> rightStickY = applyDeadzone(signed)
+                GamepadAction.BTN_RT -> {
+                    if (!isRtPressed && normTrigger > 0.55f) {
+                        mainHandler.post { beginRtClick() }
+                    } else if (isRtPressed && normTrigger < 0.30f) {
+                        mainHandler.post { endRtClick() }
+                    }
+                }
+                GamepadAction.AXIS_HAT_X -> {
+                    val hatX = if (rawValue < 0) -1 else if (rawValue > 0) 1 else 0
+                    if (hatX != lastHatX) {
+                        lastHatX = hatX
+                        if (hatX == -1) mainHandler.post { handleDpad(-1, 0, KeyEvent.KEYCODE_DPAD_LEFT) }
+                        if (hatX == 1) mainHandler.post { handleDpad(1, 0, KeyEvent.KEYCODE_DPAD_RIGHT) }
+                    }
+                }
+                GamepadAction.AXIS_HAT_Y -> {
+                    val hatY = if (rawValue < 0) -1 else if (rawValue > 0) 1 else 0
+                    if (hatY != lastHatY) {
+                        lastHatY = hatY
+                        if (hatY == -1) mainHandler.post { handleDpad(0, -1, KeyEvent.KEYCODE_DPAD_UP) }
+                        if (hatY == 1) mainHandler.post { handleDpad(0, 1, KeyEvent.KEYCODE_DPAD_DOWN) }
+                    }
+                }
+                else -> {}
             }
         }
     }
 
-    fun onEvdevMotion(lx: Float, ly: Float, rx: Float, ry: Float, rt: Float, hatX: Int, hatY: Int) {
-        leftStickX = applyDeadzone(lx)
-        leftStickY = applyDeadzone(ly)
-        rightStickX = applyDeadzone(rx)
-        rightStickY = applyDeadzone(ry)
-
-        if (!isRtPressed && rt > 0.55f) {
-            mainHandler.post { beginRtClick() }
-        } else if (isRtPressed && rt < 0.30f) {
-            mainHandler.post { endRtClick() }
-        }
-
-        if (hatX != lastHatX) {
-            val dir = hatX
-            lastHatX = hatX
-            if (dir == -1) mainHandler.post { handleDpad(-1, 0, KeyEvent.KEYCODE_DPAD_LEFT) }
-            if (dir == 1) mainHandler.post { handleDpad(1, 0, KeyEvent.KEYCODE_DPAD_RIGHT) }
-        }
-        if (hatY != lastHatY) {
-            val dir = hatY
-            lastHatY = hatY
-            if (dir == -1) mainHandler.post { handleDpad(0, -1, KeyEvent.KEYCODE_DPAD_UP) }
-            if (dir == 1) mainHandler.post { handleDpad(0, 1, KeyEvent.KEYCODE_DPAD_DOWN) }
-        }
-    }
-
-    // ==================== FALLBACK: ACTIVITY INPUT EVENTS ====================
+    // ==================== FALLBACK: ACTIVITY INPUT EVENTS (Non-Root Shell Mode) ====================
 
     fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (evdevGrabActive) return true
         if (!isGamepadEvent(event) && !isNavKey(keyCode)) return false
-        return handleKeyDownInternal(keyCode, event.repeatCount)
+        if (event.repeatCount > 0 && keyCode !in setOf(
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT
+            )
+        ) return true
+
+        val mapped = androidKeyToAction(keyCode)
+        if (mapped != null) {
+            dispatchActionDown(mapped)
+            return true
+        }
+        return when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> { handleDpad(0, -1, KeyEvent.KEYCODE_DPAD_UP); true }
+            KeyEvent.KEYCODE_DPAD_DOWN -> { handleDpad(0, 1, KeyEvent.KEYCODE_DPAD_DOWN); true }
+            KeyEvent.KEYCODE_DPAD_LEFT -> { handleDpad(-1, 0, KeyEvent.KEYCODE_DPAD_LEFT); true }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> { handleDpad(1, 0, KeyEvent.KEYCODE_DPAD_RIGHT); true }
+            else -> false
+        }
     }
 
     fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (evdevGrabActive) return true
         if (!isGamepadEvent(event) && !isNavKey(keyCode)) return false
-        return handleKeyUpInternal(keyCode)
+        val mapped = androidKeyToAction(keyCode)
+        if (mapped != null) {
+            dispatchActionUp(mapped)
+            return true
+        }
+        return true
     }
 
     fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (evdevGrabActive) return true
         if ((event.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK &&
             (event.source and InputDevice.SOURCE_GAMEPAD) != InputDevice.SOURCE_GAMEPAD
-        ) {
-            return false
-        }
-        val lx = event.getAxisValue(MotionEvent.AXIS_X)
-        val ly = event.getAxisValue(MotionEvent.AXIS_Y)
-        val rx = event.getAxisValue(MotionEvent.AXIS_Z)
-        val ry = event.getAxisValue(MotionEvent.AXIS_RZ)
-        val rt = maxOf(
-            event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
-            event.getAxisValue(MotionEvent.AXIS_GAS)
-        )
+        ) return false
+
+        leftStickX = applyDeadzone(event.getAxisValue(MotionEvent.AXIS_X))
+        leftStickY = applyDeadzone(event.getAxisValue(MotionEvent.AXIS_Y))
+        rightStickX = applyDeadzone(event.getAxisValue(MotionEvent.AXIS_Z))
+        rightStickY = applyDeadzone(event.getAxisValue(MotionEvent.AXIS_RZ))
+        val rt = maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS))
+        if (!isRtPressed && rt > 0.55f) beginRtClick()
+        else if (isRtPressed && rt < 0.30f) endRtClick()
+
         val hatX = when {
             event.getAxisValue(MotionEvent.AXIS_HAT_X) < -0.5f -> -1
             event.getAxisValue(MotionEvent.AXIS_HAT_X) > 0.5f -> 1
@@ -146,61 +184,56 @@ class XboxInputController(
             event.getAxisValue(MotionEvent.AXIS_HAT_Y) > 0.5f -> 1
             else -> 0
         }
-        onEvdevMotion(lx, ly, rx, ry, rt, hatX, hatY)
+        if (hatX != lastHatX) {
+            lastHatX = hatX
+            if (hatX == -1) handleDpad(-1, 0, KeyEvent.KEYCODE_DPAD_LEFT)
+            if (hatX == 1) handleDpad(1, 0, KeyEvent.KEYCODE_DPAD_RIGHT)
+        }
+        if (hatY != lastHatY) {
+            lastHatY = hatY
+            if (hatY == -1) handleDpad(0, -1, KeyEvent.KEYCODE_DPAD_UP)
+            if (hatY == 1) handleDpad(0, 1, KeyEvent.KEYCODE_DPAD_DOWN)
+        }
         return true
     }
 
-    // ==================== UNIFIED BUTTON LOGIC ====================
+    private fun androidKeyToAction(keyCode: Int): GamepadAction? = when (keyCode) {
+        KeyEvent.KEYCODE_BUTTON_A -> GamepadAction.BTN_A
+        KeyEvent.KEYCODE_BUTTON_B -> GamepadAction.BTN_B
+        KeyEvent.KEYCODE_BUTTON_X -> GamepadAction.BTN_X
+        KeyEvent.KEYCODE_BUTTON_Y -> GamepadAction.BTN_Y
+        KeyEvent.KEYCODE_BUTTON_L1 -> GamepadAction.BTN_LB
+        KeyEvent.KEYCODE_BUTTON_R1 -> GamepadAction.BTN_RB
+        KeyEvent.KEYCODE_BUTTON_R2 -> GamepadAction.BTN_RT
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> GamepadAction.BTN_LS
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> GamepadAction.BTN_RS
+        KeyEvent.KEYCODE_BUTTON_SELECT -> GamepadAction.BTN_SELECT
+        KeyEvent.KEYCODE_BUTTON_START -> GamepadAction.BTN_START
+        else -> null
+    }
 
-    private fun handleKeyDownInternal(keyCode: Int, repeatCount: Int): Boolean {
-        if (repeatCount > 0 && keyCode !in setOf(
-                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT
-            )
-        ) {
-            return true
-        }
+    // ==================== UNIFIED ACTION DISPATCH ====================
 
-        when (keyCode) {
-            KeyEvent.KEYCODE_BUTTON_L1 -> {
-                panelManager.focusPanelByDelta(-1)
-                return true
-            }
-            KeyEvent.KEYCODE_BUTTON_R1 -> {
-                panelManager.focusPanelByDelta(1)
-                return true
-            }
-            KeyEvent.KEYCODE_BUTTON_THUMBR -> {
+    private fun dispatchActionDown(action: GamepadAction) {
+        when (action) {
+            GamepadAction.BTN_LB -> panelManager.focusPanelByDelta(-1)
+            GamepadAction.BTN_RB -> panelManager.focusPanelByDelta(1)
+            GamepadAction.BTN_RS -> {
                 onRecenterView()
                 panelManager.showToast("视角已回正")
-                return true
             }
-            KeyEvent.KEYCODE_BUTTON_THUMBL -> {
-                // LS press: toggle VR Soft Keyboard anytime
-                panelManager.toggleSoftKeyboard()
-                return true
-            }
-            KeyEvent.KEYCODE_BUTTON_SELECT -> {
-                panelManager.toggleOverview()
-                return true
-            }
-            KeyEvent.KEYCODE_BUTTON_START -> {
+            GamepadAction.BTN_LS -> panelManager.toggleSoftKeyboard()
+            GamepadAction.BTN_SELECT -> panelManager.toggleOverview()
+            GamepadAction.BTN_START -> {
                 if (startDownTime == 0L) {
                     startDownTime = SystemClock.uptimeMillis()
                     startLongPressTriggered = false
                     mainHandler.postDelayed(startLongPressRunnable, LONG_PRESS_START_MS)
                 }
-                return true
             }
-            KeyEvent.KEYCODE_BUTTON_A -> {
-                if (prefs.xboxABackBConfirm) handleBack() else handleConfirm()
-                return true
-            }
-            KeyEvent.KEYCODE_BUTTON_B -> {
-                if (prefs.xboxABackBConfirm) handleConfirm() else handleBack()
-                return true
-            }
-            KeyEvent.KEYCODE_BUTTON_X -> {
+            GamepadAction.BTN_A -> if (prefs.xboxABackBConfirm) handleBack() else handleConfirm()
+            GamepadAction.BTN_B -> if (prefs.xboxABackBConfirm) handleConfirm() else handleBack()
+            GamepadAction.BTN_X -> {
                 if (xDownTime == 0L) {
                     xDownTime = SystemClock.uptimeMillis()
                     xLongPressTriggered = false
@@ -208,62 +241,34 @@ class XboxInputController(
                         mainHandler.postDelayed(xLongPressRunnable, LONG_PRESS_X_MS)
                     }
                 }
-                return true
             }
-            KeyEvent.KEYCODE_BUTTON_Y -> {
-                handleYButton()
-                return true
-            }
-            KeyEvent.KEYCODE_BUTTON_R2 -> {
-                if (!isRtPressed) beginRtClick()
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_UP -> {
-                handleDpad(0, -1, KeyEvent.KEYCODE_DPAD_UP)
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_DOWN -> {
-                handleDpad(0, 1, KeyEvent.KEYCODE_DPAD_DOWN)
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                handleDpad(-1, 0, KeyEvent.KEYCODE_DPAD_LEFT)
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                handleDpad(1, 0, KeyEvent.KEYCODE_DPAD_RIGHT)
-                return true
-            }
+            GamepadAction.BTN_Y -> handleYButton()
+            GamepadAction.BTN_RT -> if (!isRtPressed) beginRtClick()
+            else -> {}
         }
-        return false
     }
 
-    private fun handleKeyUpInternal(keyCode: Int): Boolean {
-        when (keyCode) {
-            KeyEvent.KEYCODE_BUTTON_START -> {
+    private fun dispatchActionUp(action: GamepadAction) {
+        when (action) {
+            GamepadAction.BTN_START -> {
                 mainHandler.removeCallbacks(startLongPressRunnable)
                 if (!startLongPressTriggered && startDownTime > 0L) {
                     panelManager.focusHome()
                 }
                 startDownTime = 0L
                 startLongPressTriggered = false
-                return true
             }
-            KeyEvent.KEYCODE_BUTTON_X -> {
+            GamepadAction.BTN_X -> {
                 mainHandler.removeCallbacks(xLongPressRunnable)
                 if (!xLongPressTriggered && xDownTime > 0L) {
                     handleXShortPress()
                 }
                 xDownTime = 0L
                 xLongPressTriggered = false
-                return true
             }
-            KeyEvent.KEYCODE_BUTTON_R2 -> {
-                if (isRtPressed) endRtClick()
-                return true
-            }
+            GamepadAction.BTN_RT -> if (isRtPressed) endRtClick()
+            else -> {}
         }
-        return true
     }
 
     fun tick(dtSec: Float) {
@@ -273,7 +278,6 @@ class XboxInputController(
             panelManager.getFocusedPanel()
         }
 
-        // 1. Left stick moves virtual mouse cursor
         if (leftStickX != 0f || leftStickY != 0f) {
             val speed = 0.72f * prefs.cursorSensitivity
             activeTarget.cursorU = (activeTarget.cursorU + leftStickX * speed * dtSec).coerceIn(0f, 1f)
@@ -298,7 +302,6 @@ class XboxInputController(
             }
         }
 
-        // 2. Right stick scrolling (disabled while Soft Keyboard is open)
         if (!panelManager.showSoftKeyboard && (rightStickY != 0f || rightStickX != 0f)) {
             val now = SystemClock.uptimeMillis()
             if (activeTarget.type != PanelType.THIRD_PARTY_APP) {
@@ -417,7 +420,6 @@ class XboxInputController(
 
     private fun handleXShortPress() {
         if (panelManager.showSoftKeyboard) {
-            // Quick Backspace on X while typing
             val target = panelManager.getFocusedPanel()
             if (target.type == PanelType.THIRD_PARTY_APP && target.displayId >= 0) {
                 injectKeyTap(target.displayId, KeyEvent.KEYCODE_DEL)
@@ -440,14 +442,8 @@ class XboxInputController(
                 }
                 focused.needsCanvasRedraw = true
             }
-            PanelType.APP_SWITCHER -> {
-                panelManager.showToast("提示：长按 X 键关闭并回收当前选中的应用")
-            }
-            PanelType.THIRD_PARTY_APP -> {
-                if (focused.displayId >= 0) {
-                    injectKeyTap(focused.displayId, KeyEvent.KEYCODE_MENU)
-                }
-            }
+            PanelType.APP_SWITCHER -> panelManager.showToast("提示：长按 X 键关闭并回收当前选中的应用")
+            PanelType.THIRD_PARTY_APP -> if (focused.displayId >= 0) injectKeyTap(focused.displayId, KeyEvent.KEYCODE_MENU)
             else -> panelManager.focusPanel(panelManager.appSwitcherPanel)
         }
     }
@@ -461,14 +457,8 @@ class XboxInputController(
                 panelManager.builtinRenderer.resetSelection(focused.id)
                 focused.needsCanvasRedraw = true
             }
-            PanelType.THIRD_PARTY_APP -> {
-                panelManager.toggleSoftKeyboard()
-            }
-            else -> {
-                if (panelManager.showSoftKeyboard) {
-                    panelManager.setSoftKeyboardVisible(false)
-                }
-            }
+            PanelType.THIRD_PARTY_APP -> panelManager.toggleSoftKeyboard()
+            else -> if (panelManager.showSoftKeyboard) panelManager.setSoftKeyboardVisible(false)
         }
     }
 

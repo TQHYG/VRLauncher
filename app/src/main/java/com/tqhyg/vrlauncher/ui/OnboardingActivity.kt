@@ -125,6 +125,9 @@ class OnboardingActivity : AppCompatActivity() {
 
         // Bottom actions
         root.addView(makeSectionHeader("准备就绪"))
+        root.addView(makeButton("手柄按键绑定与实时测试（如按键错位请先校准）") {
+            startActivity(Intent(this, GamepadConfigActivity::class.java))
+        })
         root.addView(makeButton("打开 2D 参数设置（分辨率 / DPI / Xbox 按键布局）") {
             startActivity(Intent(this, SettingsActivity::class.java))
         })

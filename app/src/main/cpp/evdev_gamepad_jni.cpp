@@ -21,26 +21,6 @@
 
 namespace {
 
-// Android KeyEvent constants
-constexpr int AKEYCODE_DPAD_UP = 19;
-constexpr int AKEYCODE_DPAD_DOWN = 20;
-constexpr int AKEYCODE_DPAD_LEFT = 21;
-constexpr int AKEYCODE_DPAD_RIGHT = 22;
-constexpr int AKEYCODE_BUTTON_A = 96;
-constexpr int AKEYCODE_BUTTON_B = 97;
-constexpr int AKEYCODE_BUTTON_X = 99;
-constexpr int AKEYCODE_BUTTON_Y = 100;
-constexpr int AKEYCODE_BUTTON_L1 = 102;
-constexpr int AKEYCODE_BUTTON_R1 = 103;
-constexpr int AKEYCODE_BUTTON_L2 = 104;
-constexpr int AKEYCODE_BUTTON_R2 = 105;
-constexpr int AKEYCODE_BUTTON_THUMBL = 106;
-constexpr int AKEYCODE_BUTTON_THUMBR = 107;
-constexpr int AKEYCODE_BUTTON_START = 108;
-constexpr int AKEYCODE_BUTTON_SELECT = 109;
-constexpr int AACTION_DOWN = 0;
-constexpr int AACTION_UP = 1;
-
 JavaVM* g_vm = nullptr;
 std::atomic<bool> g_running{false};
 std::thread g_thread;
@@ -50,7 +30,7 @@ inline bool testBit(const uint8_t* bits, int bit) {
     return (bits[bit / 8] & (1u << (bit % 8))) != 0;
 }
 
-bool isGamepadDevice(int fd, std::string& outName, bool& outHasRxRy) {
+bool isGamepadDevice(int fd, std::string& outName) {
     char nameBuf[256] = {0};
     if (ioctl(fd, EVIOCGNAME(sizeof(nameBuf) - 1), nameBuf) >= 0) {
         outName = nameBuf;
@@ -63,13 +43,13 @@ bool isGamepadDevice(int fd, std::string& outName, bool& outHasRxRy) {
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keyBits)), keyBits) < 0) return false;
     if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absBits)), absBits) < 0) return false;
 
-    bool hasGamepadButtons = testBit(keyBits, BTN_SOUTH) && testBit(keyBits, BTN_EAST);
+    bool hasGamepadButtons =
+        testBit(keyBits, BTN_SOUTH) || testBit(keyBits, BTN_GAMEPAD) || testBit(keyBits, BTN_TRIGGER);
     bool hasSticks = testBit(absBits, ABS_X) && testBit(absBits, ABS_Y);
-    outHasRxRy = testBit(absBits, ABS_RX) && testBit(absBits, ABS_RY);
     return hasGamepadButtons && hasSticks;
 }
 
-int findAndGrabGamepad(std::string& outName, bool& outHasRxRy) {
+int findAndGrabGamepad(std::string& outName) {
     DIR* dir = opendir("/dev/input");
     if (!dir) return -1;
 
@@ -82,13 +62,10 @@ int findAndGrabGamepad(std::string& outName, bool& outHasRxRy) {
         if (fd < 0) continue;
 
         std::string devName;
-        bool hasRxRy = false;
-        if (isGamepadDevice(fd, devName, hasRxRy)) {
+        if (isGamepadDevice(fd, devName)) {
             if (ioctl(fd, EVIOCGRAB, 1) == 0) {
-                LOGI("Exclusively grabbed gamepad: %s (%s), hasRxRy=%d",
-                     devName.c_str(), path.c_str(), hasRxRy ? 1 : 0);
+                LOGI("Exclusively grabbed gamepad: %s (%s)", devName.c_str(), path.c_str());
                 outName = devName;
-                outHasRxRy = hasRxRy;
                 grabbedFd = fd;
                 break;
             } else {
@@ -124,30 +101,6 @@ float normalizeTrigger(int val, const input_absinfo& info) {
     return norm;
 }
 
-int mapLinuxKeyToAndroid(uint16_t code) {
-    switch (code) {
-        case BTN_SOUTH: return AKEYCODE_BUTTON_A;
-        case BTN_EAST: return AKEYCODE_BUTTON_B;
-        case BTN_NORTH: return AKEYCODE_BUTTON_X;
-        case BTN_WEST: return AKEYCODE_BUTTON_Y;
-        case BTN_TL: return AKEYCODE_BUTTON_L1;
-        case BTN_TR: return AKEYCODE_BUTTON_R1;
-        case BTN_TL2: return AKEYCODE_BUTTON_L2;
-        case BTN_TR2: return AKEYCODE_BUTTON_R2;
-        case BTN_THUMBL: return AKEYCODE_BUTTON_THUMBL;
-        case BTN_THUMBR: return AKEYCODE_BUTTON_THUMBR;
-        case BTN_START: return AKEYCODE_BUTTON_START;
-        case BTN_SELECT:
-        case KEY_BACK:
-        case KEY_COMPOSE: return AKEYCODE_BUTTON_SELECT;
-        case BTN_DPAD_UP: return AKEYCODE_DPAD_UP;
-        case BTN_DPAD_DOWN: return AKEYCODE_DPAD_DOWN;
-        case BTN_DPAD_LEFT: return AKEYCODE_DPAD_LEFT;
-        case BTN_DPAD_RIGHT: return AKEYCODE_DPAD_RIGHT;
-        default: return -1;
-    }
-}
-
 void pollLoop() {
     JNIEnv* env = nullptr;
     if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) {
@@ -156,36 +109,31 @@ void pollLoop() {
     }
 
     jclass listenerClass = env->GetObjectClass(g_listener_global);
-    jmethodID midOnKey = env->GetMethodID(listenerClass, "onEvdevKey", "(II)V");
-    jmethodID midOnMotion = env->GetMethodID(listenerClass, "onEvdevMotion", "(FFFFFII)V");
+    jmethodID midOnRawKey = env->GetMethodID(listenerClass, "onRawEvdevKey", "(II)V");
+    jmethodID midOnRawAxis = env->GetMethodID(listenerClass, "onRawEvdevAxis", "(IFFI)V");
     jmethodID midOnState = env->GetMethodID(listenerClass, "onEvdevGrabState", "(ZLjava/lang/String;)V");
 
     int fd = -1;
     std::string devName;
-    bool hasRxRy = false;
-
-    input_absinfo absX{}, absY{}, absZ{}, absRX{}, absRY{}, absRZ{}, absGas{};
-    float lx = 0.f, ly = 0.f, rx = 0.f, ry = 0.f, rt = 0.f;
-    int hatX = 0, hatY = 0;
+    input_absinfo absInfo[ABS_CNT] = {};
+    float lastSentNorm[ABS_CNT] = {};
+    int lastSentRaw[ABS_CNT] = {};
 
     while (g_running.load()) {
         if (fd < 0) {
-            fd = findAndGrabGamepad(devName, hasRxRy);
+            fd = findAndGrabGamepad(devName);
             if (fd >= 0) {
-                ioctl(fd, EVIOCGABS(ABS_X), &absX);
-                ioctl(fd, EVIOCGABS(ABS_Y), &absY);
-                ioctl(fd, EVIOCGABS(ABS_Z), &absZ);
-                ioctl(fd, EVIOCGABS(ABS_RX), &absRX);
-                ioctl(fd, EVIOCGABS(ABS_RY), &absRY);
-                ioctl(fd, EVIOCGABS(ABS_RZ), &absRZ);
-                ioctl(fd, EVIOCGABS(ABS_GAS), &absGas);
-
+                memset(absInfo, 0, sizeof(absInfo));
+                for (int c = 0; c < ABS_CNT; ++c) {
+                    ioctl(fd, EVIOCGABS(c), &absInfo[c]);
+                    lastSentNorm[c] = 999.f;
+                    lastSentRaw[c] = -999999;
+                }
                 jstring jname = env->NewStringUTF(devName.c_str());
                 env->CallVoidMethod(g_listener_global, midOnState, JNI_TRUE, jname);
                 env->DeleteLocalRef(jname);
             } else {
-                // Retry scanning every 1.2s in case user powers on Bluetooth controller later
-                for (int i = 0; i < 12 && g_running.load(); ++i) {
+                for (int i = 0; i < 10 && g_running.load(); ++i) {
                     usleep(100000);
                 }
                 continue;
@@ -214,59 +162,33 @@ void pollLoop() {
         }
 
         struct input_event ev {};
-        bool motionDirty = false;
         while (read(fd, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
             if (ev.type == EV_KEY) {
-                int androidKey = mapLinuxKeyToAndroid(ev.code);
-                if (androidKey >= 0 && (ev.value == 0 || ev.value == 1)) {
-                    int action = (ev.value == 1) ? AACTION_DOWN : AACTION_UP;
-                    env->CallVoidMethod(g_listener_global, midOnKey, androidKey, action);
+                if (ev.value == 0 || ev.value == 1) {
+                    env->CallVoidMethod(g_listener_global, midOnRawKey,
+                                        static_cast<jint>(ev.code),
+                                        static_cast<jint>(ev.value));
                 }
-            } else if (ev.type == EV_ABS) {
-                switch (ev.code) {
-                    case ABS_X:
-                        lx = normalizeCentered(ev.value, absX);
-                        motionDirty = true;
-                        break;
-                    case ABS_Y:
-                        ly = normalizeCentered(ev.value, absY);
-                        motionDirty = true;
-                        break;
-                    case ABS_RX:
-                        if (hasRxRy) { rx = normalizeCentered(ev.value, absRX); motionDirty = true; }
-                        break;
-                    case ABS_RY:
-                        if (hasRxRy) { ry = normalizeCentered(ev.value, absRY); motionDirty = true; }
-                        break;
-                    case ABS_Z:
-                        if (!hasRxRy) { rx = normalizeCentered(ev.value, absZ); motionDirty = true; }
-                        break;
-                    case ABS_RZ:
-                        if (hasRxRy) {
-                            rt = normalizeTrigger(ev.value, absRZ);
-                        } else {
-                            ry = normalizeCentered(ev.value, absRZ);
-                        }
-                        motionDirty = true;
-                        break;
-                    case ABS_GAS:
-                        rt = normalizeTrigger(ev.value, absGas);
-                        motionDirty = true;
-                        break;
-                    case ABS_HAT0X:
-                        hatX = (ev.value < 0) ? -1 : (ev.value > 0 ? 1 : 0);
-                        motionDirty = true;
-                        break;
-                    case ABS_HAT0Y:
-                        hatY = (ev.value < 0) ? -1 : (ev.value > 0 ? 1 : 0);
-                        motionDirty = true;
-                        break;
-                    default:
-                        break;
+            } else if (ev.type == EV_ABS && ev.code < ABS_CNT) {
+                const input_absinfo& info = absInfo[ev.code];
+                float centered = normalizeCentered(ev.value, info);
+                float trigger = normalizeTrigger(ev.value, info);
+                // Throttle tiny analog jitter to avoid flooding Binder
+                bool isHat = (ev.code == ABS_HAT0X || ev.code == ABS_HAT0Y);
+                if (isHat) {
+                    if (ev.value != lastSentRaw[ev.code]) {
+                        lastSentRaw[ev.code] = ev.value;
+                        env->CallVoidMethod(g_listener_global, midOnRawAxis,
+                                            static_cast<jint>(ev.code),
+                                            centered, trigger, static_cast<jint>(ev.value));
+                    }
+                } else if (std::fabs(centered - lastSentNorm[ev.code]) >= 0.025f ||
+                           (std::fabs(centered) < 0.05f && std::fabs(lastSentNorm[ev.code]) >= 0.05f)) {
+                    lastSentNorm[ev.code] = centered;
+                    env->CallVoidMethod(g_listener_global, midOnRawAxis,
+                                        static_cast<jint>(ev.code),
+                                        centered, trigger, static_cast<jint>(ev.value));
                 }
-            } else if (ev.type == EV_SYN && ev.code == SYN_REPORT && motionDirty) {
-                env->CallVoidMethod(g_listener_global, midOnMotion, lx, ly, rx, ry, rt, hatX, hatY);
-                motionDirty = false;
             }
         }
     }

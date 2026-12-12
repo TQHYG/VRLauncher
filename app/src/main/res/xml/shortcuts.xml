@@ -11,4 +11,15 @@
             android:targetPackage="com.tqhyg.vrlauncher"
             android:targetClass="com.tqhyg.vrlauncher.ui.SettingsActivity" />
     </shortcut>
+    <shortcut
+        android:shortcutId="open_gamepad_config"
+        android:enabled="true"
+        android:icon="@drawable/ic_settings"
+        android:shortcutShortLabel="@string/shortcut_gamepad_short"
+        android:shortcutLongLabel="@string/shortcut_gamepad_long">
+        <intent
+            android:action="com.tqhyg.vrlauncher.ACTION_OPEN_GAMEPAD_CONFIG"
+            android:targetPackage="com.tqhyg.vrlauncher"
+            android:targetClass="com.tqhyg.vrlauncher.ui.GamepadConfigActivity" />
+    </shortcut>
 </shortcuts>

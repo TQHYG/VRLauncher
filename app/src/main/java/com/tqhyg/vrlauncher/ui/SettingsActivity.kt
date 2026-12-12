@@ -122,6 +122,13 @@ class SettingsActivity : AppCompatActivity() {
 
         root.addView(makeSection("Xbox 手柄与输入设置"))
 
+        root.addView(makeButton("手柄按键绑定与实时测试（校准错位按键）") {
+            startActivity(Intent(this, GamepadConfigActivity::class.java))
+        }.apply {
+            setBackgroundColor(Color.parseColor("#1976D2"))
+            setTextColor(Color.WHITE)
+        })
+
         root.addView(Switch(this).apply {
             text = "A 返回 / B 确认（关闭则为标准 Xbox：A 确认 / B 返回）"
             setTextColor(Color.WHITE)
