@@ -106,13 +106,9 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
     }
 
     override fun launchAppOnDisplay(packageName: String, activityName: String, displayId: Int): Boolean {
-        val component = if (activityName.startsWith(".")) {
-            "$packageName/$activityName"
-        } else {
-            "$packageName/$activityName"
-        }
+        val componentArg = "$packageName/$activityName"
         // Primary: `am start` with `--display` works consistently on Android 14-16 & ColorOS 16.
-        val cmd = "am start --display $displayId -n $component -f 0x10200000"
+        val cmd = "am start --display $displayId -n $componentArg -f 0x10200000"
         if (execShell(cmd)) {
             return true
         }
@@ -121,7 +117,7 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
             val ctx = resolveContext() ?: return false
             val intent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
-                component = ComponentName(packageName, activityName)
+                setComponent(ComponentName(packageName, activityName))
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
             val options = ActivityOptions.makeBasic()
