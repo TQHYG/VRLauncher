@@ -1197,8 +1197,7 @@ class BuiltinPanelRenderer(
         maxWidth: Float,
         maxLines: Int
     ): List<String> {
-        val cleaned = text.replace('
-', ' ').replace('', ' ').trim()
+        val cleaned = text.replace('\n', ' ').replace('\r', ' ').trim()
         if (cleaned.isEmpty()) return emptyList()
         if (paint.measureText(cleaned) <= maxWidth) return listOf(cleaned)
 
