@@ -468,7 +468,7 @@ class PanelManager(
         return when (getFocusedPanel().type) {
             PanelType.APP_LIST -> "应用桌面：Y 26字母/拼音筛选 | X 分辨率与横竖屏菜单 | $confirmKey 启动 | LB/RB 切面板 | RS 回正"
             PanelType.APP_SWITCHER -> "应用切换器：十字键选卡片 | $confirmKey 切换/恢复 | 长按X 关闭回收 | LB/RB 切面板"
-            PanelType.THIRD_PARTY_APP -> "应用中：左摇杆+RT 点击 | 右摇杆滚动 | $confirmKey确认 $backKey返回 | Y/LS 软键盘 | 长按Start 控制中心"
+            PanelType.THIRD_PARTY_APP -> "应用中：左摇杆+RT 点击 | 右摇杆滚动 | ${confirmKey}确认 ${backKey}返回 | Y/LS 软键盘 | 长按Start 控制中心"
             PanelType.SETTINGS -> "动态设置：十字键/左摇杆调节 | $confirmKey/RT 修改 | LB/RB 切面板 | RS 回正"
             PanelType.CONTROL_CENTER -> "控制中心：$confirmKey/RT 切换开关或清通知 | $backKey/长按Start 隐藏"
             else -> "LB/RB 切面板 | Select 概览 | Start 主页 | 长按Start 控制中心 | RS 回正"
