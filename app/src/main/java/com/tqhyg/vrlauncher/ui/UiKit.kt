@@ -220,7 +220,15 @@ object Md2Ui {
         valueFrom = from
         valueTo = to
         stepSize = step
-        value = current.coerceIn(from, to)
+        val clamped = current.coerceIn(from, to)
+        val snapped = if (step > 0f) {
+            val steps = kotlin.math.round((clamped - from) / step)
+            // Round to 4 decimals to avoid binary float drift failing BaseSlider.validateValues()
+            (kotlin.math.round((from + steps * step) * 10000f) / 10000f).coerceIn(from, to)
+        } else {
+            clamped
+        }
+        value = snapped
         thumbTintList = ColorStateList.valueOf(PRIMARY)
         trackActiveTintList = ColorStateList.valueOf(PRIMARY)
         trackInactiveTintList = ColorStateList.valueOf(Color.parseColor("#334155"))

@@ -63,6 +63,9 @@ class VrPanel(
     }
 
     private val frameAvailable = AtomicBoolean(true)
+    @Volatile
+    var receivedFrameCount: Int = 0
+        private set
 
     var hasNewFrame: Boolean
         get() = frameAvailable.get()
@@ -80,6 +83,10 @@ class VrPanel(
         val st = SurfaceTexture(glTextureId)
         st.setDefaultBufferSize(widthPx, heightPx)
         st.setOnFrameAvailableListener {
+            receivedFrameCount++
+            if (type == PanelType.THIRD_PARTY_APP && receivedFrameCount <= 3) {
+                android.util.Log.i("VRLauncherDiag", "onFrameAvailable panel=$title displayId=$displayId count=$receivedFrameCount")
+            }
             frameAvailable.set(true)
         }
         surfaceTexture = st

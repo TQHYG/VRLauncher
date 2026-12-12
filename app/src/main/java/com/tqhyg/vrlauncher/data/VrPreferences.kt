@@ -79,7 +79,7 @@ class VrPreferences(context: Context) {
         set(value) = prefs.edit().putInt(KEY_MAX_ACTIVE_APPS, value.coerceIn(1, 8)).apply()
 
     var panelDistance: Float
-        get() = prefs.getFloat(KEY_PANEL_DISTANCE, 2.25f)
+        get() = prefs.getFloat(KEY_PANEL_DISTANCE, 2.2f)
         set(value) = prefs.edit().putFloat(KEY_PANEL_DISTANCE, value.coerceIn(1.2f, 4.5f)).apply()
 
     var panelScale: Float

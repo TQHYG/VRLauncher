@@ -76,11 +76,11 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
                 if (vd != null) {
                     val displayId = vd.display.displayId
                     virtualDisplays[displayId] = vd
-                    Log.i(TAG, "Created VirtualDisplay '$name' id=$displayId (${width}x$height@$dpi) flags=0x${flags.toString(16)}")
+                    Log.i("VRLauncherDiag", "Created VirtualDisplay '$name' id=$displayId (${width}x$height@$dpi) flags=0x${flags.toString(16)} uid=${Process.myUid()}")
                     return displayId
                 }
             } catch (se: SecurityException) {
-                Log.w(TAG, "createVirtualDisplay rejected with flags=0x${flags.toString(16)}: ${se.message}")
+                Log.w("VRLauncherDiag", "createVirtualDisplay rejected flags=0x${flags.toString(16)}: ${se.message}")
             } catch (t: Throwable) {
                 Log.e(TAG, "createVirtualDisplay failed with flags=0x${flags.toString(16)}", t)
             }
@@ -110,8 +110,10 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
 
     override fun launchAppOnDisplay(packageName: String, activityName: String, displayId: Int): Boolean {
         val componentArg = "$packageName/$activityName"
-        val cmd = "am start --display $displayId -n $componentArg -f 0x10200000"
-        if (execShell(cmd)) {
+        val cmd = "am start --display $displayId -n $componentArg -f 0x10200000 2>&1"
+        val out = execShellOutput(cmd)
+        Log.i("VRLauncherDiag", "launchAppOnDisplay cmd=[$cmd] out=[${out.trim()}]")
+        if (out.isNotEmpty() && !out.contains("Error") && !out.contains("Exception")) {
             return true
         }
         return try {
