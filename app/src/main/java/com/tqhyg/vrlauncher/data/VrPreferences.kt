@@ -4,9 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 
 enum class PrivilegeBackend(val key: String, val label: String) {
-    AUTO("auto", "自动优先 (Root > Shizuku/Sui)"),
-    ROOT("root", "强制 Root (Magisk / KernelSU)"),
-    SHIZUKU("shizuku", "强制 Shizuku / Sui");
+    AUTO("auto", "自动 (Root 优先)"),
+    ROOT("root", "仅 Root (Magisk / KernelSU)"),
+    SHIZUKU("shizuku", "仅 Shizuku / Sui");
 
     companion object {
         fun fromKey(key: String?): PrivilegeBackend =
@@ -15,8 +15,8 @@ enum class PrivilegeBackend(val key: String, val label: String) {
 }
 
 enum class ScrollMode(val key: String, val label: String) {
-    TOUCH_SWIPE("touch_swipe", "模拟手指滑动 (兼容性最好)"),
-    MOUSE_WHEEL("mouse_wheel", "原生滚轮事件 (AXIS_VSCROLL)");
+    TOUCH_SWIPE("touch_swipe", "模拟滑动（兼容性佳）"),
+    MOUSE_WHEEL("mouse_wheel", "原生滚轮");
 
     companion object {
         fun fromKey(key: String?): ScrollMode =
@@ -25,7 +25,7 @@ enum class ScrollMode(val key: String, val label: String) {
 }
 
 enum class OrientationOverride(val key: String, val label: String) {
-    DEFAULT("default", "跟随全局默认"),
+    DEFAULT("default", "自动（应用默认）"),
     PORTRAIT("portrait", "强制竖屏"),
     LANDSCAPE("landscape", "强制横屏");
 
@@ -54,26 +54,12 @@ class VrPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_DONE, value).apply()
 
-    /** Default to Portrait (竖屏) since host device is a smartphone. */
-    var virtualDisplayPortrait: Boolean
-        get() = prefs.getBoolean(KEY_VD_PORTRAIT, true)
-        set(value) = prefs.edit().putBoolean(KEY_VD_PORTRAIT, value).apply()
-
     var resolutionTierId: String
         get() = prefs.getString(KEY_VD_RES_TIER, "720p") ?: "720p"
         set(value) = prefs.edit().putString(KEY_VD_RES_TIER, value).apply()
 
-    val virtualDisplayWidth: Int
-        get() {
-            val tier = getResolutionTier(resolutionTierId)
-            return if (virtualDisplayPortrait) tier.shortSide else tier.longSide
-        }
-
-    val virtualDisplayHeight: Int
-        get() {
-            val tier = getResolutionTier(resolutionTierId)
-            return if (virtualDisplayPortrait) tier.longSide else tier.shortSide
-        }
+    val currentResolutionTier: ResolutionTier
+        get() = getResolutionTier(resolutionTierId)
 
     var virtualDisplayDpi: Int
         get() = prefs.getInt(KEY_VD_DPI, 280)
@@ -88,7 +74,6 @@ class VrPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_XBOX_A_BACK_B_CONFIRM, true)
         set(value) = prefs.edit().putBoolean(KEY_XBOX_A_BACK_B_CONFIRM, value).apply()
 
-    /** Maximum number of concurrently rendering 3rd-party app panels before LRU apps are paused & grayed out. */
     var maxActiveApps: Int
         get() = prefs.getInt(KEY_MAX_ACTIVE_APPS, 3)
         set(value) = prefs.edit().putInt(KEY_MAX_ACTIVE_APPS, value.coerceIn(1, 8)).apply()
@@ -121,7 +106,6 @@ class VrPreferences(context: Context) {
         get() = PrivilegeBackend.fromKey(prefs.getString(KEY_PRIV_BACKEND, PrivilegeBackend.AUTO.key))
         set(value) = prefs.edit().putString(KEY_PRIV_BACKEND, value.key).apply()
 
-    /** Dynamic Material You color (true) vs custom accent preset (false). */
     var useDynamicColor: Boolean
         get() = prefs.getBoolean(KEY_USE_DYNAMIC_COLOR, true)
         set(value) = prefs.edit().putBoolean(KEY_USE_DYNAMIC_COLOR, value).apply()
@@ -143,12 +127,12 @@ class VrPreferences(context: Context) {
             .apply()
     }
 
-    fun resolveAppDisplaySize(packageName: String): Pair<Int, Int> {
-        val cfg = getAppLaunchConfig(packageName)
+    fun resolveAppDisplaySize(app: AppInfo): Pair<Int, Int> {
+        val cfg = getAppLaunchConfig(app.packageName)
         val portrait = when (cfg.orientation) {
             OrientationOverride.PORTRAIT -> true
             OrientationOverride.LANDSCAPE -> false
-            OrientationOverride.DEFAULT -> virtualDisplayPortrait
+            OrientationOverride.DEFAULT -> app.defaultPortrait
         }
         val tier = if (cfg.resolutionTierId == "default") {
             getResolutionTier(resolutionTierId)
@@ -161,7 +145,6 @@ class VrPreferences(context: Context) {
     companion object {
         private const val PREFS_NAME = "vrlauncher_prefs"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
-        private const val KEY_VD_PORTRAIT = "vd_portrait"
         private const val KEY_VD_RES_TIER = "vd_res_tier"
         private const val KEY_VD_DPI = "vd_dpi"
         private const val KEY_XBOX_A_BACK_B_CONFIRM = "xbox_a_back_b_confirm"
@@ -177,10 +160,10 @@ class VrPreferences(context: Context) {
         private const val KEY_CUSTOM_ACCENT_INDEX = "custom_accent_index"
 
         val RESOLUTION_TIERS = listOf(
-            ResolutionTier("540p", "540p (540x960)", 540, 960),
-            ResolutionTier("720p", "720p (720x1280)", 720, 1280),
-            ResolutionTier("900p", "900p (900x1600)", 900, 1600),
-            ResolutionTier("1080p", "1080p (1080x1920)", 1080, 1920)
+            ResolutionTier("540p", "540p (540×960)", 540, 960),
+            ResolutionTier("720p", "720p (720×1280)", 720, 1280),
+            ResolutionTier("900p", "900p (900×1600)", 900, 1600),
+            ResolutionTier("1080p", "1080p (1080×1920)", 1080, 1920)
         )
 
         fun getResolutionTier(id: String): ResolutionTier =

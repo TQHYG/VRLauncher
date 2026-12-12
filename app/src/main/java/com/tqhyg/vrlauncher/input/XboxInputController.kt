@@ -103,8 +103,12 @@ class XboxInputController(
                         mainHandler.post { endRtClick() }
                     }
                 }
+                GamepadAction.BTN_LT -> {
+                    // Reserved for future use
+                }
                 GamepadAction.AXIS_HAT_X -> {
-                    val hatX = if (rawValue < 0) -1 else if (rawValue > 0) 1 else 0
+                    val rawDir = if (rawValue < 0) -1 else if (rawValue > 0) 1 else 0
+                    val hatX = if (binding.inverted) -rawDir else rawDir
                     if (hatX != lastHatX) {
                         lastHatX = hatX
                         if (hatX == -1) mainHandler.post { handleDpad(-1, 0, KeyEvent.KEYCODE_DPAD_LEFT) }
@@ -112,7 +116,8 @@ class XboxInputController(
                     }
                 }
                 GamepadAction.AXIS_HAT_Y -> {
-                    val hatY = if (rawValue < 0) -1 else if (rawValue > 0) 1 else 0
+                    val rawDir = if (rawValue < 0) -1 else if (rawValue > 0) 1 else 0
+                    val hatY = if (binding.inverted) -rawDir else rawDir
                     if (hatY != lastHatY) {
                         lastHatY = hatY
                         if (hatY == -1) mainHandler.post { handleDpad(0, -1, KeyEvent.KEYCODE_DPAD_UP) }

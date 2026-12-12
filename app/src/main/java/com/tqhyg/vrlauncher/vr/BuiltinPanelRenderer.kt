@@ -153,6 +153,7 @@ class BuiltinPanelRenderer(
     fun renderAppList(
         panel: VrPanel,
         allApps: List<AppInfo>,
+        isAppsLoading: Boolean,
         activeAppCount: Int,
         pausedAppCount: Int,
         privilegeStatus: PrivilegeStatus,
@@ -176,7 +177,7 @@ class BuiltinPanelRenderer(
                 canvas,
                 panel.widthPx,
                 "应用桌面 · $filterTag",
-                "$privTag  |  活跃 $activeAppCount/${prefs.maxActiveApps}  暂停 $pausedAppCount  |  默认${if (prefs.virtualDisplayPortrait) "竖屏" else "横屏"} ${prefs.virtualDisplayWidth}x${prefs.virtualDisplayHeight}"
+                "$privTag  |  活跃 $activeAppCount/${prefs.maxActiveApps}  暂停 $pausedAppCount  |  分辨率 ${prefs.currentResolutionTier.id}"
             )
 
             val selected = selectedIndexByPanel[panel.id] ?: 0
@@ -214,9 +215,16 @@ class BuiltinPanelRenderer(
             canvas.save()
             canvas.clipRect(0f, 112f, panel.widthPx.toFloat(), panel.heightPx - 46f)
 
-            if (filtered.isEmpty()) {
+            if (isAppsLoading) {
                 subtitlePaint.color = theme.textSecondary
-                val msg = "没有匹配“${activeLetterFilter}”的应用（按 Y 重新筛选）"
+                canvas.drawText("应用列表加载中...", 48f, 220f, subtitlePaint)
+            } else if (filtered.isEmpty()) {
+                subtitlePaint.color = theme.textSecondary
+                val msg = if (activeLetterFilter != null) {
+                    "没有匹配“${activeLetterFilter}”的应用（按 Y 重新筛选）"
+                } else {
+                    "未找到可启动的应用"
+                }
                 canvas.drawText(msg, 48f, 220f, subtitlePaint)
             } else {
                 filtered.forEachIndexed { idx, app ->
@@ -344,9 +352,10 @@ class BuiltinPanelRenderer(
         titlePaint.textSize = 38f
 
         subtitlePaint.color = theme.textSecondary
-        val resolved = prefs.resolveAppDisplaySize(app.packageName)
+        val resolved = prefs.resolveAppDisplaySize(app)
+        val appDefaultOri = if (app.defaultPortrait) "竖屏" else "横屏"
         canvas.drawText(
-            "当前生效尺寸：${resolved.first} x ${resolved.second} (${if (resolved.first <= resolved.second) "竖屏" else "横屏"})",
+            "当前：${resolved.first}×${resolved.second} (${if (resolved.first <= resolved.second) "竖屏" else "横屏"}) · 应用默认：$appDefaultOri",
             box.left + 36f,
             box.top + 96f,
             subtitlePaint
@@ -536,7 +545,7 @@ class BuiltinPanelRenderer(
         val regions = mutableListOf<ClickableRegion>()
         try {
             clearTranslucent(canvas, panel.widthPx, panel.heightPx, theme.panelBg)
-            drawHeader(canvas, panel.widthPx, "VRLauncher 动态设置", "所有视觉与按键设置即时生效（分辨率/横竖屏对新开应用生效）")
+            drawHeader(canvas, panel.widthPx, "VRLauncher 设置", "横竖屏自动读取应用默认，可在桌面按 X 单独覆盖")
 
             val selected = selectedIndexByPanel[panel.id] ?: 0
             val scrollY = scrollOffsetByPanel[panel.id] ?: 0f
@@ -552,14 +561,8 @@ class BuiltinPanelRenderer(
 
             val rows = listOf(
                 SettingRow(
-                    "虚拟屏默认方向",
-                    if (prefs.virtualDisplayPortrait) "竖屏（手机推荐）" else "横屏",
-                    { prefs.virtualDisplayPortrait = !prefs.virtualDisplayPortrait; onSettingsChanged() },
-                    { prefs.virtualDisplayPortrait = !prefs.virtualDisplayPortrait; onSettingsChanged() }
-                ),
-                SettingRow(
-                    "虚拟屏分辨率档位",
-                    "${prefs.virtualDisplayWidth} x ${prefs.virtualDisplayHeight}",
+                    "虚拟屏分辨率",
+                    prefs.currentResolutionTier.label,
                     { prefs.resolutionTierId = tiers[(curTierIdx - 1 + tiers.size) % tiers.size].id; onSettingsChanged() },
                     { prefs.resolutionTierId = tiers[(curTierIdx + 1) % tiers.size].id; onSettingsChanged() }
                 ),

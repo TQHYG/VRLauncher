@@ -54,6 +54,10 @@ class PanelManager(
         private set
 
     @Volatile
+    var isAppsLoading: Boolean = true
+        private set
+
+    @Volatile
     var showControlCenter: Boolean = false
         private set
 
@@ -87,8 +91,11 @@ class PanelManager(
     private var lastHintText: String = ""
 
     fun loadInstalledAppsAsync() {
+        isAppsLoading = true
+        appListPanel.needsCanvasRedraw = true
         Thread {
             installedApps = AppRepository.loadLaunchableApps(context)
+            isAppsLoading = false
             appListPanel.needsCanvasRedraw = true
         }.start()
     }
@@ -196,7 +203,7 @@ class PanelManager(
 
         enforceConcurrencyLimit(reservingOneSlot = true)
 
-        val (w, h) = prefs.resolveAppDisplaySize(app.packageName)
+        val (w, h) = prefs.resolveAppDisplaySize(app)
         val panel = VrPanel(
             id = "app_${app.packageName}_${System.currentTimeMillis()}",
             type = PanelType.THIRD_PARTY_APP,
@@ -349,6 +356,7 @@ class PanelManager(
             builtinRenderer.renderAppList(
                 panel = appListPanel,
                 allApps = installedApps,
+                isAppsLoading = isAppsLoading,
                 activeAppCount = activeCount,
                 pausedAppCount = pausedCount,
                 privilegeStatus = privilegeManager.status.value,

@@ -3,6 +3,7 @@ package com.tqhyg.vrlauncher.vr
 import android.graphics.SurfaceTexture
 import android.view.Surface
 import com.tqhyg.vrlauncher.data.AppInfo
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class PanelType {
     APP_LIST,
@@ -61,8 +62,11 @@ class VrPanel(
         android.opengl.Matrix.setIdentityM(this, 0)
     }
 
-    @Volatile
-    var hasNewFrame: Boolean = true
+    private val frameAvailable = AtomicBoolean(true)
+
+    var hasNewFrame: Boolean
+        get() = frameAvailable.get()
+        set(value) = frameAvailable.set(value)
 
     @Volatile
     var needsCanvasRedraw: Boolean = true
@@ -76,7 +80,7 @@ class VrPanel(
         val st = SurfaceTexture(glTextureId)
         st.setDefaultBufferSize(widthPx, heightPx)
         st.setOnFrameAvailableListener {
-            hasNewFrame = true
+            frameAvailable.set(true)
         }
         surfaceTexture = st
         surface = Surface(st)
@@ -85,8 +89,7 @@ class VrPanel(
     fun updateTextureIfReady() {
         if (isParked) return
         val st = surfaceTexture ?: return
-        if (hasNewFrame) {
-            hasNewFrame = false
+        if (frameAvailable.compareAndSet(true, false)) {
             runCatching {
                 st.updateTexImage()
                 st.getTransformMatrix(texMatrix)

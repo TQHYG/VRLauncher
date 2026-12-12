@@ -3,13 +3,8 @@ package com.tqhyg.vrlauncher.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.os.Bundle
 import android.provider.Settings
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,6 +15,13 @@ import com.tqhyg.vrlauncher.data.VrPreferences
 import com.tqhyg.vrlauncher.notification.VrNotificationListener
 import com.tqhyg.vrlauncher.privileged.PrivilegeManager
 import com.tqhyg.vrlauncher.privileged.PrivilegeStatus
+import com.tqhyg.vrlauncher.ui.Md2Ui.dp
+import com.tqhyg.vrlauncher.ui.Md2Ui.makeBodyText
+import com.tqhyg.vrlauncher.ui.Md2Ui.makeCard
+import com.tqhyg.vrlauncher.ui.Md2Ui.makeFilledButton
+import com.tqhyg.vrlauncher.ui.Md2Ui.makeOutlinedButton
+import com.tqhyg.vrlauncher.ui.Md2Ui.makeScrollContainer
+import com.tqhyg.vrlauncher.ui.Md2Ui.makeSectionTitle
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 
@@ -35,7 +37,7 @@ class OnboardingActivity : AppCompatActivity() {
     private val shizukuPermissionListener =
         Shizuku.OnRequestPermissionResultListener { _, grantResult ->
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                Toast.makeText(this, "Shizuku 授权成功", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Shizuku 已授权", Toast.LENGTH_SHORT).show()
                 privilegeManager.connect()
             } else {
                 Toast.makeText(this, "Shizuku 授权被拒绝", Toast.LENGTH_SHORT).show()
@@ -57,9 +59,7 @@ class OnboardingActivity : AppCompatActivity() {
         buildUi()
 
         lifecycleScope.launch {
-            privilegeManager.status.collect {
-                refreshStatuses()
-            }
+            privilegeManager.status.collect { refreshStatuses() }
         }
     }
 
@@ -75,69 +75,67 @@ class OnboardingActivity : AppCompatActivity() {
     }
 
     private fun buildUi() {
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0A0E1A"))
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 64, 48, 64)
-        }
-        scroll.addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val (root, _, bodyHost) = Md2Ui.createScaffold(this, "VRLauncher 初始化")
+        val (scroll, content) = makeScrollContainer()
+        bodyHost.addView(scroll)
 
-        root.addView(makeTitle("VRLauncher 首次引导"))
-        root.addView(
-            makeBody(
-                "本应用通过 Magisk / KernelSU (Root) 或 Shizuku / Sui 创建 VirtualDisplay 虚拟屏，并结合 Google Cardboard OSS SDK 渲染端侧 3D VR 桌面。"
-            )
-        )
-
-        // Step 1: Privilege
-        root.addView(makeSectionHeader("1. 提权服务 (必需)"))
-        tvPrivStatus = makeBody("正在检测...")
-        root.addView(tvPrivStatus)
-        root.addView(makeButton("检测并连接 Root (Magisk / KernelSU) 或 Shizuku") {
+        // 1. Privilege
+        content.addView(makeSectionTitle("1. 提权服务（必需）"))
+        val (privCard, privBox) = makeCard()
+        tvPrivStatus = makeBodyText("检测中...", secondary = true)
+        privBox.addView(tvPrivStatus)
+        privBox.addView(makeFilledButton("连接 Root / Shizuku") {
             privilegeManager.connect()
             refreshStatuses()
         })
-        root.addView(makeButton("请求 Shizuku / Sui 授权") {
+        privBox.addView(makeOutlinedButton("请求 Shizuku / Sui 授权") {
             if (!privilegeManager.isShizukuAvailable()) {
-                Toast.makeText(this, "未检测到运行中的 Shizuku / Sui 服务", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "未检测到运行中的 Shizuku / Sui", Toast.LENGTH_SHORT).show()
             } else {
                 privilegeManager.requestShizukuPermission()
             }
         })
+        content.addView(privCard)
 
-        // Step 2: Notification Listener
-        root.addView(makeSectionHeader("2. 通知读取权限 (控制中心显示通知)"))
-        tvNotifStatus = makeBody("检测中...")
-        root.addView(tvNotifStatus)
-        root.addView(makeButton("前往授予通知读取权限") {
+        // 2. Notification
+        content.addView(makeSectionTitle("2. 通知读取（可选）"))
+        val (notifCard, notifBox) = makeCard()
+        tvNotifStatus = makeBodyText("检测中...", secondary = true)
+        notifBox.addView(tvNotifStatus)
+        notifBox.addView(makeOutlinedButton("授予通知权限") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
+        content.addView(notifCard)
 
-        // Step 3: Camera (optional for Cardboard QR)
-        root.addView(makeSectionHeader("3. 相机权限 (可选，用于扫描 Cardboard 二维码)"))
-        tvCameraStatus = makeBody("检测中...")
-        root.addView(tvCameraStatus)
-        root.addView(makeButton("授予相机权限") {
+        // 3. Camera
+        content.addView(makeSectionTitle("3. 相机权限（可选，Cardboard 扫码）"))
+        val (camCard, camBox) = makeCard()
+        tvCameraStatus = makeBodyText("检测中...", secondary = true)
+        camBox.addView(tvCameraStatus)
+        camBox.addView(makeOutlinedButton("授予相机权限") {
             cameraPermLauncher.launch(Manifest.permission.CAMERA)
         })
+        content.addView(camCard)
 
-        // Bottom actions
-        root.addView(makeSectionHeader("准备就绪"))
-        root.addView(makeButton("手柄按键绑定与实时测试（如按键错位请先校准）") {
+        // 4. Quick actions
+        content.addView(makeSectionTitle("4. 配置与启动"))
+        val (actCard, actBox) = makeCard()
+        actBox.addView(makeOutlinedButton("手柄按键校准与测试") {
             startActivity(Intent(this, GamepadConfigActivity::class.java))
         })
-        root.addView(makeButton("打开 2D 参数设置（分辨率 / DPI / Xbox 按键布局）") {
+        actBox.addView(makeOutlinedButton("2D 设置") {
             startActivity(Intent(this, SettingsActivity::class.java))
         })
-        root.addView(makePrimaryButton("完成引导，直接进入 VR 空间") {
+        actBox.addView(makeFilledButton("进入 VR 空间") {
             prefs.onboardingCompleted = true
             startActivity(Intent(this, VrSpaceActivity::class.java))
             finish()
+        }.apply {
+            setPadding(0, dp(12), 0, dp(12))
         })
+        content.addView(actCard)
 
-        setContentView(scroll)
+        setContentView(root)
     }
 
     private fun refreshStatuses() {
@@ -145,67 +143,25 @@ class OnboardingActivity : AppCompatActivity() {
         val hasShizuku = privilegeManager.isShizukuAvailable()
         val shizukuGranted = privilegeManager.hasShizukuPermission()
         val statusText = when (privilegeManager.status.value) {
-            PrivilegeStatus.CONNECTED_ROOT -> "已连接：Root (Magisk/KernelSU)"
-            PrivilegeStatus.CONNECTED_SHIZUKU_ROOT -> "已连接：Shizuku/Sui (Root 模式)"
-            PrivilegeStatus.CONNECTED_SHIZUKU_SHELL -> "已连接：Shizuku/Sui (Shell 模式)"
-            PrivilegeStatus.CONNECTING -> "正在连接特权服务..."
-            PrivilegeStatus.ERROR -> "连接失败：${privilegeManager.lastError.value.orEmpty()}"
-            PrivilegeStatus.DISCONNECTED -> "尚未连接"
+            PrivilegeStatus.CONNECTED_ROOT -> "已连接：Root"
+            PrivilegeStatus.CONNECTED_SHIZUKU_ROOT -> "已连接：Shizuku (Root)"
+            PrivilegeStatus.CONNECTED_SHIZUKU_SHELL -> "已连接：Shizuku (Shell)"
+            PrivilegeStatus.CONNECTING -> "连接中..."
+            PrivilegeStatus.ERROR -> "失败：${privilegeManager.lastError.value.orEmpty()}"
+            PrivilegeStatus.DISCONNECTED -> "未连接"
         }
-        tvPrivStatus.text = buildString {
-            appendLine("当前状态：$statusText")
-            appendLine("Root (su)：${if (hasRoot) "可用" else "未检测到"}")
-            append("Shizuku/Sui：${if (!hasShizuku) "未运行" else if (shizukuGranted) "已授权" else "运行中（待授权）"}")
-        }
+        tvPrivStatus.text = "$statusText  ·  Root: ${if (hasRoot) "可用" else "无"}  ·  Shizuku: ${if (!hasShizuku) "未运行" else if (shizukuGranted) "已授权" else "待授权"}"
+        tvPrivStatus.setTextColor(
+            if (privilegeManager.status.value.name.startsWith("CONNECTED")) Md2Ui.SUCCESS else Md2Ui.TEXT_SECONDARY
+        )
 
         val notifGranted = VrNotificationListener.isPermissionGranted(this)
-        tvNotifStatus.text = if (notifGranted) "状态：已授予通知读取权限" else "状态：未授予（长按 Start 控制中心将无法显示系统通知）"
+        tvNotifStatus.text = if (notifGranted) "已授权" else "未授权（控制中心不显示通知）"
+        tvNotifStatus.setTextColor(if (notifGranted) Md2Ui.SUCCESS else Md2Ui.TEXT_SECONDARY)
 
         val camGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
-        tvCameraStatus.text = if (camGranted) "状态：已授予相机权限" else "状态：未授予（默认使用 Cardboard V1 参数）"
-    }
-
-    private fun makeTitle(text: String) = TextView(this).apply {
-        this.text = text
-        textSize = 26f
-        setTextColor(Color.WHITE)
-        setPadding(0, 0, 0, 16)
-    }
-
-    private fun makeSectionHeader(text: String) = TextView(this).apply {
-        this.text = text
-        textSize = 18f
-        setTextColor(Color.parseColor("#64B5F6"))
-        setPadding(0, 36, 0, 10)
-    }
-
-    private fun makeBody(text: String) = TextView(this).apply {
-        this.text = text
-        textSize = 14f
-        setTextColor(Color.parseColor("#CFD8DC"))
-        setPadding(0, 0, 0, 16)
-    }
-
-    private fun makeButton(text: String, onClick: () -> Unit) = Button(this).apply {
-        this.text = text
-        isAllCaps = false
-        setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = 16 }
-    }
-
-    private fun makePrimaryButton(text: String, onClick: () -> Unit) = Button(this).apply {
-        this.text = text
-        isAllCaps = false
-        setBackgroundColor(Color.parseColor("#1E88E5"))
-        setTextColor(Color.WHITE)
-        setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = 12; bottomMargin = 24 }
+        tvCameraStatus.text = if (camGranted) "已授权" else "未授权（使用默认 Cardboard 参数）"
+        tvCameraStatus.setTextColor(if (camGranted) Md2Ui.SUCCESS else Md2Ui.TEXT_SECONDARY)
     }
 }

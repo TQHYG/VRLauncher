@@ -5,25 +5,40 @@ import android.content.SharedPreferences
 
 /**
  * All logical Xbox/VRLauncher actions that can be bound to raw Linux evdev keys or axes.
+ *
+ * @param promptHint Explicit step-by-step instruction shown during key/axis binding.
+ * @param isAxis True for analog stick / hat axes.
+ * @param isTrigger True for LT / RT (accepts either ABS analog trigger axis OR digital KEY).
+ * @param expectedSign Expected centered sign (+1 or -1) when the user follows promptHint on a stick/hat axis,
+ *                     0 if not applicable. Used to auto-detect axis inversion.
  */
-enum class GamepadAction(val key: String, val label: String, val desc: String, val isAxis: Boolean = false) {
-    BTN_A("btn_a", "A 键", "返回（或在设置中切换为确认）"),
-    BTN_B("btn_b", "B 键", "确认（或在设置中切换为返回）"),
-    BTN_X("btn_x", "X 键", "应用菜单 / 切换器长按关闭"),
-    BTN_Y("btn_y", "Y 键", "桌面26字母筛选 / 应用内软键盘"),
-    BTN_LB("btn_lb", "LB 肩键", "向左切换聚焦面板"),
-    BTN_RB("btn_rb", "RB 肩键", "向右切换聚焦面板"),
-    BTN_RT("btn_rt", "RT 扳机/点击", "虚拟鼠标点击与拖拽（支持模拟扳机轴或数字按键）"),
-    BTN_LS("btn_ls", "LS（按左摇杆）", "随时呼出/收起软键盘"),
-    BTN_RS("btn_rs", "RS（按右摇杆）", "VR 视角回正"),
-    BTN_SELECT("btn_select", "Select / View 键", "所有面板全景概览"),
-    BTN_START("btn_start", "Start / Menu 键", "短按回主页 / 长按控制中心"),
-    AXIS_LX("axis_lx", "左摇杆 X 轴（左右）", "虚拟鼠标水平移动", isAxis = true),
-    AXIS_LY("axis_ly", "左摇杆 Y 轴（上下）", "虚拟鼠标垂直移动", isAxis = true),
-    AXIS_RX("axis_rx", "右摇杆 X 轴（左右）", "水平滚动", isAxis = true),
-    AXIS_RY("axis_ry", "右摇杆 Y 轴（上下）", "垂直滚动", isAxis = true),
-    AXIS_HAT_X("axis_hat_x", "十字键水平轴 (HAT_X)", "十字键左右导航", isAxis = true),
-    AXIS_HAT_Y("axis_hat_y", "十字键垂直轴 (HAT_Y)", "十字键上下导航", isAxis = true)
+enum class GamepadAction(
+    val key: String,
+    val label: String,
+    val desc: String,
+    val promptHint: String,
+    val isAxis: Boolean = false,
+    val isTrigger: Boolean = false,
+    val expectedSign: Int = 0
+) {
+    BTN_A("btn_a", "A 键", "返回 / 确认", "请按下【A 键】"),
+    BTN_B("btn_b", "B 键", "确认 / 返回", "请按下【B 键】"),
+    BTN_X("btn_x", "X 键", "应用菜单 / 长按关闭", "请按下【X 键】"),
+    BTN_Y("btn_y", "Y 键", "字母筛选 / 软键盘", "请按下【Y 键】"),
+    BTN_LB("btn_lb", "LB 左肩键", "向左切面板", "请按下【LB 左肩键】"),
+    BTN_RB("btn_rb", "RB 右肩键", "向右切面板", "请按下【RB 右肩键】"),
+    BTN_LT("btn_lt", "LT 左扳机", "预留扩展", "请将【LT 左扳机】按到底", isTrigger = true),
+    BTN_RT("btn_rt", "RT 右扳机", "鼠标点击 / 拖拽", "请将【RT 右扳机】按到底", isTrigger = true),
+    BTN_LS("btn_ls", "LS 左摇杆按下", "呼出/收起软键盘", "请垂直按下【左摇杆 LS】"),
+    BTN_RS("btn_rs", "RS 右摇杆按下", "视角回正", "请垂直按下【右摇杆 RS】"),
+    BTN_SELECT("btn_select", "Select / View", "全景概览", "请按下【Select / View 键】"),
+    BTN_START("btn_start", "Start / Menu", "主页 / 长按控制中心", "请按下【Start / Menu 键】"),
+    AXIS_LX("axis_lx", "左摇杆 X 轴", "鼠标左右", "请将【左摇杆】向右推到底", isAxis = true, expectedSign = 1),
+    AXIS_LY("axis_ly", "左摇杆 Y 轴", "鼠标上下", "请将【左摇杆】向上推到底", isAxis = true, expectedSign = -1),
+    AXIS_RX("axis_rx", "右摇杆 X 轴", "水平滚动", "请将【右摇杆】向右推到底", isAxis = true, expectedSign = 1),
+    AXIS_RY("axis_ry", "右摇杆 Y 轴", "垂直滚动", "请将【右摇杆】向上推到底", isAxis = true, expectedSign = -1),
+    AXIS_HAT_X("axis_hat_x", "十字键水平", "左右导航", "请按下【十字键 → 右】", isAxis = true, expectedSign = 1),
+    AXIS_HAT_Y("axis_hat_y", "十字键垂直", "上下导航", "请按下【十字键 ↑ 上】", isAxis = true, expectedSign = -1)
 }
 
 enum class EvdevSourceType {
@@ -151,7 +166,8 @@ class GamepadMapping(context: Context) {
             GamepadAction.BTN_Y -> EvdevBinding(EvdevSourceType.KEY, 308)
             GamepadAction.BTN_LB -> EvdevBinding(EvdevSourceType.KEY, 310)
             GamepadAction.BTN_RB -> EvdevBinding(EvdevSourceType.KEY, 311)
-            GamepadAction.BTN_RT -> EvdevBinding(EvdevSourceType.ABS_AXIS, 9) // ABS_GAS
+            GamepadAction.BTN_LT -> EvdevBinding(EvdevSourceType.ABS_AXIS, 10) // ABS_BRAKE
+            GamepadAction.BTN_RT -> EvdevBinding(EvdevSourceType.ABS_AXIS, 9)  // ABS_GAS
             GamepadAction.BTN_LS -> EvdevBinding(EvdevSourceType.KEY, 317)
             GamepadAction.BTN_RS -> EvdevBinding(EvdevSourceType.KEY, 318)
             GamepadAction.BTN_SELECT -> EvdevBinding(EvdevSourceType.KEY, 158) // KEY_BACK (Xbox BLE View)

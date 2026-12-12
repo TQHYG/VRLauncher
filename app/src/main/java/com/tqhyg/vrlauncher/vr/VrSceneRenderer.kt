@@ -14,7 +14,7 @@ import kotlin.math.sin
 
 /**
  * OpenGL ES 3.0 stereo VR renderer powered by Google Cardboard OSS SDK.
- * Renders 3D starfield, translucent frosted UI & VirtualDisplay curved panels,
+ * Renders 3D starfield, translucent frosted UI & opaque VirtualDisplay curved panels,
  * grayed-out paused tiles, persistent Top Status Bar, Bottom Hint Bar, and floating Soft Keyboard.
  */
 class VrSceneRenderer(
@@ -207,6 +207,7 @@ class VrSceneRenderer(
                 isFocused = isFocused && !kbActive,
                 showCursor = isFocused && !kbActive,
                 isPaused = panel.isParked,
+                isOpaque = panel.type == PanelType.THIRD_PARTY_APP,
                 accentRgb = accentRgb
             )
         }
@@ -223,7 +224,6 @@ class VrSceneRenderer(
         val topOffsetY = if (focused.aspectRatio < 1.0f) 0.86f * baseScale else 0.64f * baseScale
         val bottomOffsetY = if (focused.aspectRatio < 1.0f) -0.85f * baseScale else -0.63f * baseScale
 
-        // 1. Persistent Top Status Bar (above front-center tile)
         if (panelManager.topStatusBarPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(modelMat, 0, 0f, topOffsetY, -baseDist)
@@ -237,11 +237,11 @@ class VrSceneRenderer(
                 isFocused = false,
                 showCursor = false,
                 isPaused = false,
+                isOpaque = false,
                 accentRgb = accentRgb
             )
         }
 
-        // 2. Persistent Bottom Gamepad Hint Bar (below front-center tile)
         if (panelManager.bottomHintBarPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(modelMat, 0, 0f, bottomOffsetY, -baseDist)
@@ -255,11 +255,11 @@ class VrSceneRenderer(
                 isFocused = false,
                 showCursor = false,
                 isPaused = false,
+                isOpaque = false,
                 accentRgb = accentRgb
             )
         }
 
-        // 3. Floating VR Soft Keyboard (in front of lower half of center tile when active)
         if (panelManager.showSoftKeyboard && panelManager.softKeyboardPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(modelMat, 0, 0f, -0.44f * baseScale, -(baseDist * 0.80f))
@@ -273,6 +273,7 @@ class VrSceneRenderer(
                 isFocused = true,
                 showCursor = true,
                 isPaused = false,
+                isOpaque = false,
                 accentRgb = accentRgb
             )
         }
@@ -286,6 +287,7 @@ class VrSceneRenderer(
         isFocused: Boolean,
         showCursor: Boolean,
         isPaused: Boolean,
+        isOpaque: Boolean,
         accentRgb: FloatArray
     ) {
         GLES30.glUseProgram(panelProgram)
@@ -298,6 +300,7 @@ class VrSceneRenderer(
         GLES30.glUniform1f(GLES30.glGetUniformLocation(panelProgram, "uFocused"), if (isFocused) 1.0f else 0.0f)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(panelProgram, "uShowCursor"), if (showCursor) 1.0f else 0.0f)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(panelProgram, "uPaused"), if (isPaused) 1.0f else 0.0f)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(panelProgram, "uOpaque"), if (isOpaque) 1.0f else 0.0f)
         GLES30.glUniform3f(
             GLES30.glGetUniformLocation(panelProgram, "uAccent"),
             accentRgb[0], accentRgb[1], accentRgb[2]
@@ -420,6 +423,7 @@ class VrSceneRenderer(
             uniform float uFocused;
             uniform float uShowCursor;
             uniform float uPaused;
+            uniform float uOpaque;
             uniform vec3 uAccent;
             uniform vec2 uCursor;
             uniform float uCursorPressed;
@@ -428,7 +432,13 @@ class VrSceneRenderer(
             out vec4 fragColor;
             void main() {
                 vec4 col = texture(uTex, vTexUv);
-                if (col.a < 0.02) discard;
+                if (uOpaque > 0.5) {
+                    // VirtualDisplay SurfaceFlinger buffers often report alpha=0 on Adreno/RGBX;
+                    // force full opacity so 3rd-party apps are never discarded or blended to black.
+                    col.a = 1.0;
+                } else {
+                    if (col.a < 0.02) discard;
+                }
 
                 // Desaturate and dim paused/parked app tiles
                 if (uPaused > 0.5) {

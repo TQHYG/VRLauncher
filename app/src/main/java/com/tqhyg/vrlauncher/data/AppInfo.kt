@@ -2,6 +2,7 @@ package com.tqhyg.vrlauncher.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -14,7 +15,8 @@ data class AppInfo(
     val packageName: String,
     val activityName: String,
     val icon: Bitmap?,
-    val initialLetter: Char
+    val initialLetter: Char,
+    val defaultPortrait: Boolean = true
 )
 
 object AppRepository {
@@ -34,18 +36,30 @@ object AppRepository {
             .map { info ->
                 val label = info.loadLabel(pm)?.toString() ?: info.activityInfo.packageName
                 val iconBitmap = runCatching { drawableToBitmap(info.loadIcon(pm), 96) }.getOrNull()
+                val defaultPortrait = isDefaultPortrait(info.activityInfo.screenOrientation)
                 AppInfo(
                     label = label,
                     packageName = info.activityInfo.packageName,
                     activityName = info.activityInfo.name,
                     icon = iconBitmap,
-                    initialLetter = computeInitialLetter(label)
+                    initialLetter = computeInitialLetter(label),
+                    defaultPortrait = defaultPortrait
                 )
             }
             .distinctBy { it.packageName }
             .sortedWith(compareBy<AppInfo> { if (it.initialLetter == '#') 1 else 0 }
                 .thenBy { it.initialLetter }
                 .thenBy { it.label.lowercase() })
+    }
+
+    private fun isDefaultPortrait(screenOrientation: Int): Boolean {
+        return when (screenOrientation) {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+            ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE,
+            ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE -> false
+            else -> true
+        }
     }
 
     private fun computeInitialLetter(label: String): Char {

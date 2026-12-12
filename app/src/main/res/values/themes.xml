@@ -1,16 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.VRLauncher" parent="Theme.Material3.Dark">
-        <item name="colorPrimary">#64B5F6</item>
+    <style name="Theme.VRLauncher" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#4FC3F7</item>
+        <item name="colorPrimaryVariant">#0288D1</item>
+        <item name="colorOnPrimary">#0B1220</item>
         <item name="colorSecondary">#80CBC4</item>
-        <item name="android:windowBackground">#0A0E1A</item>
+        <item name="colorOnSecondary">#0B1220</item>
+        <item name="colorSurface">#161B26</item>
+        <item name="colorOnSurface">#F1F5F9</item>
+        <item name="android:colorBackground">#0D1117</item>
+        <item name="android:windowBackground">#0D1117</item>
+        <item name="android:statusBarColor">#121826</item>
+        <item name="android:navigationBarColor">#0D1117</item>
     </style>
 
-    <style name="Theme.VRLauncher.NoActionBar" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="android:windowBackground">#0A0E1A</item>
-    </style>
+    <style name="Theme.VRLauncher.NoActionBar" parent="Theme.VRLauncher" />
 
-    <style name="Theme.VRLauncher.Fullscreen" parent="Theme.Material3.Dark.NoActionBar">
+    <style name="Theme.VRLauncher.Fullscreen" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowBackground">#000000</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
