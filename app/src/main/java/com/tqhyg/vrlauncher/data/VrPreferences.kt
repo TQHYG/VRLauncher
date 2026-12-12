@@ -39,7 +39,8 @@ data class ResolutionTier(val id: String, val label: String, val shortSide: Int,
 
 data class AppLaunchConfig(
     val orientation: OrientationOverride = OrientationOverride.DEFAULT,
-    val resolutionTierId: String = "default" // "default" or ResolutionTier.id
+    val resolutionTierId: String = "default", // "default" or ResolutionTier.id
+    val showCursor: Boolean = true // true = show virtual mouse cursor; false = Android TV / D-Pad mode
 )
 
 /**
@@ -131,13 +132,15 @@ class VrPreferences(context: Context) {
     fun getAppLaunchConfig(packageName: String): AppLaunchConfig {
         val orient = OrientationOverride.fromKey(prefs.getString("app_orient_$packageName", null))
         val res = prefs.getString("app_res_$packageName", "default") ?: "default"
-        return AppLaunchConfig(orient, res)
+        val cursor = prefs.getBoolean("app_cursor_$packageName", true)
+        return AppLaunchConfig(orient, res, cursor)
     }
 
     fun setAppLaunchConfig(packageName: String, config: AppLaunchConfig) {
         prefs.edit()
             .putString("app_orient_$packageName", config.orientation.key)
             .putString("app_res_$packageName", config.resolutionTierId)
+            .putBoolean("app_cursor_$packageName", config.showCursor)
             .apply()
     }
 

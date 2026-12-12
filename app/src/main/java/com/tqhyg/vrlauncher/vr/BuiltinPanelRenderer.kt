@@ -25,7 +25,8 @@ import kotlin.math.sin
 
 /**
  * Renders frosted white translucent glass UI with Material You dynamic (or custom) accent colors,
- * Android-style vector status/quick-setting icons, Xbox button badges, LT Radial Wheel,
+ * Android-style vector status/quick-setting icons, Xbox button badges,
+ * wide LT Radial Wheel with separate D-Pad & ABXY wings, left/right Control Center with Volume Slider,
  * and virtual hardware-emulating Soft Keyboard.
  */
 class BuiltinPanelRenderer(
@@ -47,7 +48,11 @@ class BuiltinPanelRenderer(
     private val selectedIndexByPanel = HashMap<String, Int>()
     private val scrollOffsetByPanel = HashMap<String, Float>()
 
-    // App List per-app launch config overlay (opened via Y on App List)
+    // App List overlays
+    @Volatile
+    var alphabetPickerOpen: Boolean = false
+    @Volatile
+    var activeLetterFilter: Char? = null // null = ALL, 'A'..'Z' or '#'
     @Volatile
     var appMenuTarget: AppInfo? = null
 
@@ -88,6 +93,12 @@ class BuiltinPanelRenderer(
         return regions.getOrNull(idx)?.payload
     }
 
+    fun getSelectedRegionId(panelId: String): String? {
+        val regions = regionsByPanel[panelId].orEmpty()
+        val idx = selectedIndexByPanel[panelId] ?: return null
+        return regions.getOrNull(idx)?.id
+    }
+
     fun resetSelection(panelId: String) {
         selectedIndexByPanel[panelId] = 0
         scrollOffsetByPanel[panelId] = 0f
@@ -111,7 +122,17 @@ class BuiltinPanelRenderer(
         } else if (dCol != 0) {
             val sameRow = regions.withIndex().filter { it.value.row == cur.row }
             val nextInRow = sameRow.firstOrNull { it.value.col == targetCol }
-            bestIdx = nextInRow?.index ?: (curIdx + dCol).coerceIn(0, regions.lastIndex)
+            if (nextInRow != null) {
+                bestIdx = nextInRow.index
+            } else {
+                // Allow jumping across columns (e.g. Control Center left notifications <-> right tiles)
+                val targetColItems = regions.withIndex().filter { it.value.col == targetCol }
+                bestIdx = if (targetColItems.isNotEmpty()) {
+                    targetColItems.minByOrNull { kotlin.math.abs(it.value.row - cur.row) }?.index ?: curIdx
+                } else {
+                    (curIdx + dCol).coerceIn(0, regions.lastIndex)
+                }
+            }
         }
 
         selectedIndexByPanel[panel.id] = bestIdx
@@ -155,7 +176,7 @@ class BuiltinPanelRenderer(
         return false
     }
 
-    // ==================== 1. APP LIST (X flips to Settings; Y opens per-app menu) ====================
+    // ==================== 1. APP LIST (Back=Alphabet Picker, X=Flip Settings, Y=Per-App Menu) ====================
 
     fun renderAppList(
         panel: VrPanel,
@@ -166,7 +187,8 @@ class BuiltinPanelRenderer(
         privilegeStatus: PrivilegeStatus,
         hudToast: String?,
         onLaunchApp: (AppInfo) -> Unit,
-        onPinFavorite: (Int, AppInfo) -> Unit
+        onPinFavorite: (Int, AppInfo) -> Unit,
+        onAlphabetChanged: () -> Unit
     ) {
         val surface = panel.surface ?: return
         val canvas = runCatching { surface.lockHardwareCanvas() }.getOrNull() ?: return
@@ -174,6 +196,7 @@ class BuiltinPanelRenderer(
         try {
             clearTranslucent(canvas, panel.widthPx, panel.heightPx, theme.panelBg)
             val accent = theme.accentColor
+            val filterTag = activeLetterFilter?.let { "筛选: $it" } ?: "全部 (${allApps.size})"
             val privTag = when (privilegeStatus) {
                 PrivilegeStatus.CONNECTED_ROOT -> "ROOT"
                 PrivilegeStatus.CONNECTED_SHIZUKU_ROOT -> "Sui/ROOT"
@@ -183,18 +206,30 @@ class BuiltinPanelRenderer(
             drawHeader(
                 canvas,
                 panel.widthPx,
-                "应用桌面 (${allApps.size})",
+                "应用桌面 · $filterTag",
                 "$privTag  |  活跃 $activeAppCount/${prefs.maxActiveApps}  暂停 $pausedAppCount  |  分辨率 ${prefs.currentResolutionTier.id}"
             )
 
             val selected = selectedIndexByPanel[panel.id] ?: 0
+            val backKey = if (prefs.xboxABackBConfirm) "A" else "B"
 
-            // Per-App Y Menu Overlay
             val menuApp = appMenuTarget
             if (menuApp != null) {
                 renderAppMenuOverlay(canvas, panel, menuApp, selected, regions, onLaunchApp, onPinFavorite)
                 regionsByPanel[panel.id] = regions
                 return
+            }
+
+            if (alphabetPickerOpen) {
+                renderAlphabetOverlay(canvas, panel, selected, regions, backKey, onAlphabetChanged)
+                regionsByPanel[panel.id] = regions
+                return
+            }
+
+            val filtered = if (activeLetterFilter == null) {
+                allApps
+            } else {
+                allApps.filter { it.initialLetter == activeLetterFilter }
             }
 
             val scrollY = scrollOffsetByPanel[panel.id] ?: 0f
@@ -211,11 +246,16 @@ class BuiltinPanelRenderer(
             if (isAppsLoading) {
                 subtitlePaint.color = theme.textSecondary
                 canvas.drawText("应用列表加载中...", 48f, 220f, subtitlePaint)
-            } else if (allApps.isEmpty()) {
+            } else if (filtered.isEmpty()) {
                 subtitlePaint.color = theme.textSecondary
-                canvas.drawText("未找到可启动的应用", 48f, 220f, subtitlePaint)
+                val msg = if (activeLetterFilter != null) {
+                    "没有匹配“${activeLetterFilter}”的应用（按 $backKey 重新筛选）"
+                } else {
+                    "未找到可启动的应用"
+                }
+                canvas.drawText(msg, 48f, 220f, subtitlePaint)
             } else {
-                allApps.forEachIndexed { idx, app ->
+                filtered.forEachIndexed { idx, app ->
                     val row = idx / cols
                     val col = idx % cols
                     val left = pad + col * (cardW + gap)
@@ -248,10 +288,11 @@ class BuiltinPanelRenderer(
                         canvas.drawRoundRect(iconRect, 16f, 16f, fillPaint)
                     }
 
-                    // Badge if custom config or pinned to LT wheel
                     val cfg = prefs.getAppLaunchConfig(app.packageName)
                     val isFav = app.packageName == prefs.favoriteApp1Pkg || app.packageName == prefs.favoriteApp2Pkg
-                    if (isFav || cfg.orientation != OrientationOverride.DEFAULT || cfg.resolutionTierId != "default") {
+                    if (isFav || cfg.orientation != OrientationOverride.DEFAULT ||
+                        cfg.resolutionTierId != "default" || !cfg.showCursor
+                    ) {
                         fillPaint.color = if (isFav) Color.parseColor("#EAB308") else accent
                         canvas.drawCircle(rect.right - 20f, rect.top + 20f, 7f, fillPaint)
                     }
@@ -268,7 +309,7 @@ class BuiltinPanelRenderer(
                 canvas,
                 panel.widthPx,
                 panel.heightPx,
-                hudToast ?: "X 键翻转卡片进入设置  |  Y 键配置当前应用或设为 LT 轮盘常用  |  按住 LT 呼出快捷轮盘"
+                hudToast ?: "$backKey 键：26字母/拼音筛选  |  X 键：翻转设置  |  Y 键：应用与指针配置"
             )
             regionsByPanel[panel.id] = regions
         } finally {
@@ -276,6 +317,50 @@ class BuiltinPanelRenderer(
             panel.hasNewFrame = true
             panel.needsCanvasRedraw = false
         }
+    }
+
+    private fun renderAlphabetOverlay(
+        canvas: Canvas,
+        panel: VrPanel,
+        selected: Int,
+        regions: MutableList<ClickableRegion>,
+        backKey: String,
+        onAlphabetChanged: () -> Unit
+    ) {
+        val letters = listOf("全部") + ('A'..'Z').map { it.toString() } + listOf("#")
+        val cols = 7
+        val pad = 42f
+        val gap = 16f
+        val btnW = (panel.widthPx - pad * 2 - gap * (cols - 1)) / cols
+        val btnH = 104f
+        val startY = 148f
+
+        letters.forEachIndexed { idx, letter ->
+            val r = idx / cols
+            val c = idx % cols
+            val rect = RectF(
+                pad + c * (btnW + gap),
+                startY + r * (btnH + gap),
+                pad + c * (btnW + gap) + btnW,
+                startY + r * (btnH + gap) + btnH
+            )
+            val isCurrentFilter = (letter == "全部" && activeLetterFilter == null) ||
+                (letter.length == 1 && activeLetterFilter == letter[0])
+            regions.add(ClickableRegion("alpha_$letter", rect, c, r, letter) {
+                activeLetterFilter = if (letter == "全部") null else letter[0]
+                alphabetPickerOpen = false
+                resetSelection(panel.id)
+                onAlphabetChanged()
+            })
+            val isSel = idx == selected
+            val fill = when {
+                isSel -> theme.accentColor
+                isCurrentFilter -> theme.accentSoftBg
+                else -> theme.cardBg
+            }
+            drawStyledButton(canvas, rect, letter, isSel, fill, isSel)
+        }
+        drawFooter(canvas, panel.widthPx, panel.heightPx, "按英文首字母或中文拼音首字母筛选应用（再按 $backKey 键关闭）")
     }
 
     private fun renderAppMenuOverlay(
@@ -288,7 +373,7 @@ class BuiltinPanelRenderer(
         onPinFavorite: (Int, AppInfo) -> Unit
     ) {
         val cfg = prefs.getAppLaunchConfig(app.packageName)
-        val box = RectF(140f, 126f, panel.widthPx - 140f, panel.heightPx - 64f)
+        val box = RectF(132f, 118f, panel.widthPx - 132f, panel.heightPx - 56f)
         fillPaint.color = theme.cardBg
         canvas.drawRoundRect(box, 26f, 26f, fillPaint)
         strokePaint.color = theme.accentColor
@@ -296,17 +381,17 @@ class BuiltinPanelRenderer(
         canvas.drawRoundRect(box, 26f, 26f, strokePaint)
 
         titlePaint.color = theme.textPrimary
-        titlePaint.textSize = 30f
-        canvas.drawText("${app.label} · 启动与轮盘选项", box.left + 32f, box.top + 48f, titlePaint)
+        titlePaint.textSize = 28f
+        canvas.drawText("${app.label} · 启动与指针配置", box.left + 30f, box.top + 42f, titlePaint)
         titlePaint.textSize = 38f
 
         subtitlePaint.color = theme.textSecondary
         val resolved = prefs.resolveAppDisplaySize(app)
         val appDefaultOri = if (app.defaultPortrait) "竖屏" else "横屏"
         canvas.drawText(
-            "当前：${resolved.first}×${resolved.second} (${if (resolved.first <= resolved.second) "竖屏" else "横屏"}) · 应用默认：$appDefaultOri",
-            box.left + 32f,
-            box.top + 82f,
+            "当前：${resolved.first}×${resolved.second} (${if (resolved.first <= resolved.second) "竖屏" else "横屏"}) · 默认：$appDefaultOri",
+            box.left + 30f,
+            box.top + 74f,
             subtitlePaint
         )
 
@@ -323,6 +408,9 @@ class BuiltinPanelRenderer(
                 val ids = listOf("default") + VrPreferences.RESOLUTION_TIERS.map { it.id }
                 val next = ids[(ids.indexOf(cfg.resolutionTierId) + 1) % ids.size]
                 prefs.setAppLaunchConfig(app.packageName, cfg.copy(resolutionTierId = next))
+            },
+            Pair("虚拟鼠标指针：${if (cfg.showCursor) "显示（默认）" else "隐藏（TV/遥控器导航）"}") {
+                prefs.setAppLaunchConfig(app.packageName, cfg.copy(showCursor = !cfg.showCursor))
             },
             Pair(if (isFav1) "✓ 已绑定为 LT 轮盘常用应用 1" else "设为 LT 轮盘常用应用 1（右上扇区）") {
                 onPinFavorite(1, app)
@@ -341,22 +429,22 @@ class BuiltinPanelRenderer(
             }
         )
 
-        var y = box.top + 102f
-        val btnH = 58f
+        var y = box.top + 90f
+        val btnH = 52f
         options.forEachIndexed { idx, (label, action) ->
-            val rect = RectF(box.left + 32f, y, box.right - 32f, y + btnH)
+            val rect = RectF(box.left + 30f, y, box.right - 30f, y + btnH)
             regions.add(ClickableRegion("menu_$idx", rect, 0, idx, null, action))
             val isSel = idx == selected
-            val isPrimary = idx == 4
+            val isPrimary = idx == 5
             val fill = when {
                 isPrimary -> theme.accentColor
                 isSel -> theme.accentSoftBg
                 else -> Color.argb(235, 236, 240, 248)
             }
             drawStyledButton(canvas, rect, label, isSel, fill, isPrimary)
-            y += btnH + 10f
+            y += btnH + 8f
         }
-        drawFooter(canvas, panel.widthPx, panel.heightPx, "单独记住此应用的横竖屏与分辨率，或固定到 LT 快捷轮盘（按返回键关闭）")
+        drawFooter(canvas, panel.widthPx, panel.heightPx, "支持分应用配置方向、分辨率、虚拟鼠标指针及 LT 轮盘常用槽位")
     }
 
     // ==================== 2. APP SWITCHER ====================
@@ -658,7 +746,7 @@ class BuiltinPanelRenderer(
         }
     }
 
-    // ==================== 4. NOTIFICATION & CONTROL CENTER (Android Quick Settings Vector Tiles) ====================
+    // ==================== 4. NOTIFICATION & CONTROL CENTER (Left: Notifications, Right: Volume Slider + Quick Toggles) ====================
 
     fun renderControlCenter(
         panel: VrPanel,
@@ -666,10 +754,10 @@ class BuiltinPanelRenderer(
         wifiOn: Boolean,
         btOn: Boolean,
         vpnOn: Boolean,
+        volumePct: Int,
         onToggleWifi: () -> Unit,
         onToggleBluetooth: () -> Unit,
-        onVolumeDown: () -> Unit,
-        onVolumeUp: () -> Unit,
+        onVolumeStep: (Int) -> Unit,
         onToggleKeyboard: () -> Unit,
         onExitVr: () -> Unit,
         onDismissNotification: (String) -> Unit,
@@ -683,39 +771,142 @@ class BuiltinPanelRenderer(
             drawHeader(
                 canvas,
                 panel.widthPx,
-                "控制中心与通知",
-                if (vpnOn) "VPN 已连接  |  长按 Start 或 LT+X 随时切换" else "长按 Start 或 LT+X 随时切换"
+                "通知与控制中心",
+                if (vpnOn) "VPN 已连接  |  左侧通知 · 右侧音量滑条与快捷开关" else "左侧通知列表 · 右侧音量滑条与快捷开关"
             )
 
             val selected = selectedIndexByPanel[panel.id] ?: 0
-            val pad = 32f
-            val gap = 16f
-            val cols = 3
-            val btnW = (panel.widthPx - pad * 2 - gap * (cols - 1)) / cols
-            val btnH = 78f
+            val pad = 28f
+            val splitX = 688f
 
-            data class QsTile(val iconKind: String, val label: String, val active: Boolean, val danger: Boolean, val action: () -> Unit)
+            // Subtle vertical divider between Left (Notifications) and Right (Quick Controls)
+            fillPaint.color = theme.dividerColor
+            canvas.drawRect(splitX, 122f, splitX + 2f, panel.heightPx - 58f, fillPaint)
 
+            // ---------- LEFT COLUMN: NOTIFICATIONS (col = 0) ----------
+            val leftRight = splitX - 22f
+            titlePaint.color = theme.textPrimary
+            titlePaint.textSize = 26f
+            canvas.drawText("通知 (${notifications.size})", pad, 158f, titlePaint)
+            titlePaint.textSize = 38f
+
+            val clearRect = RectF(leftRight - 150f, 126f, leftRight, 168f)
+            val clearIdx = regions.size
+            regions.add(ClickableRegion("clear_all_notif", clearRect, 0, 0, null, onClearAllNotifications))
+            drawStyledButton(canvas, clearRect, "全部清除", clearIdx == selected, theme.cardBg, false)
+
+            val scrollY = scrollOffsetByPanel[panel.id] ?: 0f
+            canvas.save()
+            canvas.clipRect(0f, 180f, splitX - 6f, panel.heightPx - 50f)
+            var ny = 188f - scrollY
+            if (notifications.isEmpty()) {
+                smallPaint.color = theme.textSecondary
+                canvas.drawText("暂无系统通知", pad + 6f, ny + 44f, smallPaint)
+                canvas.drawText("请确认已在引导页授予通知读取权限", pad + 6f, ny + 76f, smallPaint)
+            } else {
+                notifications.forEachIndexed { nIdx, n ->
+                    val rect = RectF(pad, ny, leftRight, ny + 88f)
+                    val regIdx = regions.size
+                    regions.add(ClickableRegion("notif_${n.key}", rect, 0, 1 + nIdx, null) {
+                        onDismissNotification(n.key)
+                    })
+
+                    fillPaint.color = if (regIdx == selected) theme.accentSoftBg else theme.cardBg
+                    canvas.drawRoundRect(rect, 18f, 18f, fillPaint)
+                    strokePaint.color = if (regIdx == selected) theme.accentColor else theme.dividerColor
+                    strokePaint.strokeWidth = if (regIdx == selected) 4f else 1.5f
+                    canvas.drawRoundRect(rect, 18f, 18f, strokePaint)
+
+                    fillPaint.color = theme.accentColor
+                    canvas.drawCircle(rect.left + 24f, rect.centerY(), 7.5f, fillPaint)
+
+                    labelPaint.color = theme.textPrimary
+                    smallPaint.color = theme.textSecondary
+                    val titleText = TextUtils.ellipsize("${n.appName} · ${n.title}", labelPaint, rect.width() - 56f, TextUtils.TruncateAt.END).toString()
+                    val bodyText = TextUtils.ellipsize(n.text, smallPaint, rect.width() - 56f, TextUtils.TruncateAt.END).toString()
+                    canvas.drawText(titleText, rect.left + 44f, rect.top + 35f, labelPaint)
+                    canvas.drawText(bodyText, rect.left + 44f, rect.top + 68f, smallPaint)
+                    ny += 100f
+                }
+            }
+            canvas.restore()
+
+            // ---------- RIGHT COLUMN: VOLUME SLIDER + 2x2 QUICK SETTINGS TILES (col = 1..2) ----------
+            val rightLeft = splitX + 24f
+            val rightRight = panel.widthPx - pad
+
+            // 1. Sleek Interactive Volume Slider Card (row = 0, col = 1)
+            val sliderCard = RectF(rightLeft, 126f, rightRight, 248f)
+            val sliderIdx = regions.size
+            regions.add(ClickableRegion("volume_slider", sliderCard, 1, 0, null) {
+                onVolumeStep(10)
+            })
+            val sliderSel = sliderIdx == selected
+            fillPaint.color = if (sliderSel) theme.accentSoftBg else theme.cardBg
+            canvas.drawRoundRect(sliderCard, 22f, 22f, fillPaint)
+            strokePaint.color = if (sliderSel) theme.accentColor else theme.dividerColor
+            strokePaint.strokeWidth = if (sliderSel) 4.5f else 1.8f
+            canvas.drawRoundRect(sliderCard, 22f, 22f, strokePaint)
+
+            drawVolumeIcon(canvas, sliderCard.left + 32f, sliderCard.top + 36f, 14f, theme.accentColor, volumePct > 50)
+            labelPaint.color = theme.textPrimary
+            canvas.drawText("媒体音量", sliderCard.left + 58f, sliderCard.top + 44f, labelPaint)
+
+            val pctLabel = "$volumePct%"
+            labelPaint.color = theme.accentColor
+            canvas.drawText(pctLabel, sliderCard.right - labelPaint.measureText(pctLabel) - 24f, sliderCard.top + 44f, labelPaint)
+
+            // Slider track & thumb
+            val trackLeft = sliderCard.left + 26f
+            val trackRight = sliderCard.right - 26f
+            val trackY = sliderCard.bottom - 38f
+            val trackH = 14f
+            val frac = (volumePct.coerceIn(0, 100) / 100f)
+            val fillRight = trackLeft + (trackRight - trackLeft) * frac
+
+            fillPaint.color = Color.argb(180, 203, 213, 225)
+            canvas.drawRoundRect(RectF(trackLeft, trackY - trackH / 2f, trackRight, trackY + trackH / 2f), 7f, 7f, fillPaint)
+            fillPaint.color = theme.accentColor
+            canvas.drawRoundRect(RectF(trackLeft, trackY - trackH / 2f, fillRight.coerceAtLeast(trackLeft + 14f), trackY + trackH / 2f), 7f, 7f, fillPaint)
+
+            // Thumb circle
+            fillPaint.color = Color.WHITE
+            canvas.drawCircle(fillRight, trackY, 15f, fillPaint)
+            strokePaint.color = theme.accentColor
+            strokePaint.strokeWidth = 4f
+            canvas.drawCircle(fillRight, trackY, 15f, strokePaint)
+
+            if (sliderSel) {
+                smallPaint.color = theme.accentColor
+                val hint = "◀ ▶ 滑动调节"
+                canvas.drawText(hint, sliderCard.centerX() - smallPaint.measureText(hint) / 2f, sliderCard.top + 42f, smallPaint)
+            }
+
+            // 2. 2x2 Android Quick Settings Vector Tiles (rows 1..2, cols 1..2)
+            data class QsTile(val iconKind: String, val label: String, val sub: String, val active: Boolean, val danger: Boolean, val action: () -> Unit)
             val tiles = listOf(
-                QsTile("wifi", if (wifiOn) "Wi-Fi 已开" else "Wi-Fi 已关", wifiOn, false, onToggleWifi),
-                QsTile("bt", if (btOn) "蓝牙 已开" else "蓝牙 已关", btOn, false, onToggleBluetooth),
-                QsTile("vol_down", "音量降低", false, false, onVolumeDown),
-                QsTile("vol_up", "音量升高", false, false, onVolumeUp),
-                QsTile("keyboard", "切换软键盘", false, false, onToggleKeyboard),
-                QsTile("exit", "退出 VR (保留应用)", false, true, onExitVr)
+                QsTile("wifi", "Wi-Fi", if (wifiOn) "已开启" else "已关闭", wifiOn, false, onToggleWifi),
+                QsTile("bt", "蓝牙", if (btOn) "已开启" else "已关闭", btOn, false, onToggleBluetooth),
+                QsTile("keyboard", "软键盘", "呼出/收起", false, false, onToggleKeyboard),
+                QsTile("exit", "退出 VR", "保留后台应用", false, true, onExitVr)
             )
 
+            val tileGap = 16f
+            val tileW = (rightRight - rightLeft - tileGap) / 2f
+            val tileH = 152f
+            val tileStartY = 268f
+
             tiles.forEachIndexed { idx, tile ->
-                val r = idx / cols
-                val c = idx % cols
+                val tr = idx / 2
+                val tc = idx % 2
                 val rect = RectF(
-                    pad + c * (btnW + gap),
-                    124f + r * (btnH + 14f),
-                    pad + c * (btnW + gap) + btnW,
-                    124f + r * (btnH + 14f) + btnH
+                    rightLeft + tc * (tileW + tileGap),
+                    tileStartY + tr * (tileH + tileGap),
+                    rightLeft + tc * (tileW + tileGap) + tileW,
+                    tileStartY + tr * (tileH + tileGap) + tileH
                 )
                 val regIdx = regions.size
-                regions.add(ClickableRegion("toggle_$idx", rect, c, r, null, tile.action))
+                regions.add(ClickableRegion("toggle_$idx", rect, 1 + tc, 1 + tr, null, tile.action))
 
                 val isSel = regIdx == selected
                 val light = tile.active || tile.danger
@@ -724,78 +915,30 @@ class BuiltinPanelRenderer(
                     tile.active -> theme.accentColor
                     else -> theme.cardBg
                 }
-                canvas.drawRoundRect(rect, 22f, 22f, fillPaint)
+                canvas.drawRoundRect(rect, 24f, 24f, fillPaint)
                 strokePaint.color = if (isSel) (if (light) Color.WHITE else theme.accentColor) else theme.dividerColor
-                strokePaint.strokeWidth = if (isSel) 4.5f else 1.5f
-                canvas.drawRoundRect(rect, 22f, 22f, strokePaint)
+                strokePaint.strokeWidth = if (isSel) 5f else 1.8f
+                canvas.drawRoundRect(rect, 24f, 24f, strokePaint)
 
-                // Circular icon badge on left
-                val iconCx = rect.left + 40f
-                val iconCy = rect.centerY()
-                fillPaint.color = if (light) Color.argb(50, 255, 255, 255) else theme.accentSoftBg
-                canvas.drawCircle(iconCx, iconCy, 24f, fillPaint)
+                val iconCx = rect.left + 44f
+                val iconCy = rect.top + 48f
+                fillPaint.color = if (light) Color.argb(55, 255, 255, 255) else theme.accentSoftBg
+                canvas.drawCircle(iconCx, iconCy, 26f, fillPaint)
                 val iconCol = if (light) Color.WHITE else theme.accentColor
                 when (tile.iconKind) {
                     "wifi" -> drawWifiIcon(canvas, iconCx, iconCy + 6f, 15f, iconCol, true)
                     "bt" -> drawBluetoothIcon(canvas, iconCx, iconCy, 14f, iconCol)
-                    "vol_down" -> drawVolumeIcon(canvas, iconCx, iconCy, 14f, iconCol, false)
-                    "vol_up" -> drawVolumeIcon(canvas, iconCx, iconCy, 14f, iconCol, true)
                     "keyboard" -> drawKeyboardIcon(canvas, iconCx, iconCy, 15f, iconCol)
-                    "exit" -> drawExitIcon(canvas, iconCx, iconCy, 13f, iconCol)
+                    "exit" -> drawExitIcon(canvas, iconCx, iconCy, 14f, iconCol)
                 }
 
                 labelPaint.color = if (light) Color.WHITE else theme.textPrimary
-                canvas.drawText(tile.label, rect.left + 76f, rect.centerY() + 8f, labelPaint)
+                canvas.drawText(tile.label, rect.left + 22f, rect.bottom - 44f, labelPaint)
+                smallPaint.color = if (light) Color.argb(215, 255, 255, 255) else theme.textSecondary
+                canvas.drawText(tile.sub, rect.left + 22f, rect.bottom - 18f, smallPaint)
             }
 
-            val notifHeaderY = 318f
-            titlePaint.color = theme.textPrimary
-            titlePaint.textSize = 26f
-            canvas.drawText("通知 (${notifications.size})", pad, notifHeaderY, titlePaint)
-            titlePaint.textSize = 38f
-
-            val clearRect = RectF(panel.widthPx - 200f, notifHeaderY - 32f, panel.widthPx - pad, notifHeaderY + 12f)
-            val clearIdx = regions.size
-            regions.add(ClickableRegion("clear_all_notif", clearRect, 2, 2, null, onClearAllNotifications))
-            drawStyledButton(canvas, clearRect, "全部清除", clearIdx == selected, theme.cardBg, false)
-
-            val scrollY = scrollOffsetByPanel[panel.id] ?: 0f
-            canvas.save()
-            canvas.clipRect(0f, notifHeaderY + 20f, panel.widthPx.toFloat(), panel.heightPx - 46f)
-            var y = notifHeaderY + 28f - scrollY
-            if (notifications.isEmpty()) {
-                smallPaint.color = theme.textSecondary
-                canvas.drawText("暂无系统通知（请确认已在引导页授予通知读取权限）", pad, y + 36f, smallPaint)
-            } else {
-                notifications.forEachIndexed { nIdx, n ->
-                    val rect = RectF(pad, y, panel.widthPx - pad, y + 84f)
-                    val regIdx = regions.size
-                    regions.add(ClickableRegion("notif_${n.key}", rect, 0, 3 + nIdx, null) {
-                        onDismissNotification(n.key)
-                    })
-
-                    fillPaint.color = if (regIdx == selected) theme.accentSoftBg else theme.cardBg
-                    canvas.drawRoundRect(rect, 16f, 16f, fillPaint)
-                    strokePaint.color = if (regIdx == selected) theme.accentColor else theme.dividerColor
-                    strokePaint.strokeWidth = if (regIdx == selected) 4f else 1.5f
-                    canvas.drawRoundRect(rect, 16f, 16f, strokePaint)
-
-                    // Notification bell dot
-                    fillPaint.color = theme.accentColor
-                    canvas.drawCircle(rect.left + 26f, rect.centerY(), 8f, fillPaint)
-
-                    labelPaint.color = theme.textPrimary
-                    smallPaint.color = theme.textSecondary
-                    val titleText = TextUtils.ellipsize("${n.appName} · ${n.title}", labelPaint, rect.width() - 62f, TextUtils.TruncateAt.END).toString()
-                    val bodyText = TextUtils.ellipsize(n.text, smallPaint, rect.width() - 62f, TextUtils.TruncateAt.END).toString()
-                    canvas.drawText(titleText, rect.left + 48f, rect.top + 34f, labelPaint)
-                    canvas.drawText(bodyText, rect.left + 48f, rect.top + 66f, smallPaint)
-                    y += 96f
-                }
-            }
-            canvas.restore()
-
-            drawFooter(canvas, panel.widthPx, panel.heightPx, "点击通知条目可清除该通知")
+            drawFooter(canvas, panel.widthPx, panel.heightPx, "聚焦音量滑条时用十字键左右调节音量；按住 LT 也可随时调音量与亮度")
             regionsByPanel[panel.id] = regions
         } finally {
             surface.unlockCanvasAndPost(canvas)
@@ -804,7 +947,7 @@ class BuiltinPanelRenderer(
         }
     }
 
-    // ==================== 5. PERSISTENT TOP STATUS BAR (Real Android Vector Icons) ====================
+    // ==================== 5. PERSISTENT TOP STATUS BAR ====================
 
     fun renderTopStatusBar(
         panel: VrPanel,
@@ -830,7 +973,6 @@ class BuiltinPanelRenderer(
 
             val cy = rect.centerY()
 
-            // Left: Clock + Active Apps Window Pill
             titlePaint.color = theme.textPrimary
             titlePaint.textSize = 36f
             canvas.drawText(timeStr, 42f, cy + 13f, titlePaint)
@@ -843,7 +985,6 @@ class BuiltinPanelRenderer(
             labelPaint.color = theme.accentColor
             canvas.drawText("$activeApps/$maxApps", appPill.left + 50f, cy + 8f, labelPaint)
 
-            // Center: Gamepad Exclusive Grab Indicator with Vector Controller Icon
             val padPill = RectF(rect.centerX() - 108f, cy - 22f, rect.centerX() + 108f, cy + 22f)
             fillPaint.color = if (gamepadGrabbed) theme.accentSoftBg else Color.argb(200, 226, 232, 240)
             canvas.drawRoundRect(padPill, 22f, 22f, fillPaint)
@@ -854,10 +995,8 @@ class BuiltinPanelRenderer(
             smallPaint.color = theme.textPrimary
             canvas.drawText(if (gamepadGrabbed) "手柄独占" else "手柄常规", padPill.left + 80f, cy + 7f, smallPaint)
 
-            // Right: Android Status Bar Vector Icons (VPN -> Wi-Fi -> Bluetooth -> Battery + %)
             var cursorRight = rect.right - 38f
 
-            // Battery % + Battery Vector Icon
             val pctText = "$batteryPct%"
             labelPaint.color = theme.textPrimary
             val pctW = labelPaint.measureText(pctText)
@@ -867,7 +1006,6 @@ class BuiltinPanelRenderer(
             drawBatteryIcon(canvas, cursorRight - 36f, cy, batteryPct, theme.textPrimary, theme.accentColor)
             cursorRight -= 66f
 
-            // Bluetooth Icon
             drawBluetoothIcon(
                 canvas,
                 cursorRight,
@@ -877,7 +1015,6 @@ class BuiltinPanelRenderer(
             )
             cursorRight -= 48f
 
-            // Wi-Fi Icon
             drawWifiIcon(
                 canvas,
                 cursorRight,
@@ -888,7 +1025,6 @@ class BuiltinPanelRenderer(
             )
             cursorRight -= 54f
 
-            // VPN Key/Shield Icon (shown prominently when active, subtle outline when off)
             if (vpnOn) {
                 val vpnPill = RectF(cursorRight - 72f, cy - 18f, cursorRight + 10f, cy + 18f)
                 fillPaint.color = theme.accentColor
@@ -906,7 +1042,7 @@ class BuiltinPanelRenderer(
         }
     }
 
-    // ==================== 6. PERSISTENT BOTTOM GAMEPAD HINT BAR (Xbox Button Badges) ====================
+    // ==================== 6. PERSISTENT BOTTOM GAMEPAD HINT BAR ====================
 
     fun renderBottomHintBar(panel: VrPanel, chips: List<HintChip>) {
         val surface = panel.surface ?: return
@@ -922,12 +1058,11 @@ class BuiltinPanelRenderer(
 
             if (chips.isEmpty()) return
 
-            // Measure total width to center the badge strip cleanly
-            val chipGap = 24f
-            val badgeHeights = 38f
+            val chipGap = 22f
+            val badgeHeight = 38f
             val widths = chips.map { chip ->
                 val isCircle = chip.badge.length == 1 && chip.badge[0] in setOf('A', 'B', 'X', 'Y')
-                val bw = if (isCircle) badgeHeights else (badgeTextPaint.measureText(chip.badge) + 22f).coerceAtLeast(48f)
+                val bw = if (isCircle) badgeHeight else (badgeTextPaint.measureText(chip.badge) + 22f).coerceAtLeast(48f)
                 val lw = smallPaint.measureText(chip.label)
                 Triple(bw, lw, bw + 8f + lw)
             }
@@ -937,7 +1072,7 @@ class BuiltinPanelRenderer(
 
             chips.forEachIndexed { idx, chip ->
                 val (bw, _, fullW) = widths[idx]
-                drawXboxButtonBadge(canvas, x, cy, bw, badgeHeights, chip.badge)
+                drawXboxButtonBadge(canvas, x, cy, bw, badgeHeight, chip.badge)
                 smallPaint.color = theme.textPrimary
                 canvas.drawText(chip.label, x + bw + 8f, cy + 7f, smallPaint)
                 x += fullW + chipGap
@@ -949,7 +1084,7 @@ class BuiltinPanelRenderer(
         }
     }
 
-    // ==================== 7. FLOATING LT RIGHT-STICK RADIAL WHEEL ====================
+    // ==================== 7. WIDE LT RADIAL WHEEL + LEFT D-PAD WING + RIGHT ABXY WING ====================
 
     fun renderRadialWheel(
         panel: VrPanel,
@@ -961,12 +1096,67 @@ class BuiltinPanelRenderer(
         val canvas = runCatching { surface.lockHardwareCanvas() }.getOrNull() ?: return
         try {
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-            val cx = panel.widthPx / 2f
-            val cy = panel.heightPx / 2f
-            val outerR = 415f
-            val innerR = 148f
+            val cx = panel.widthPx / 2f // 840
+            val cy = panel.heightPx / 2f // 420
+            val outerR = 392f
+            val innerR = 136f
 
-            // Frosted outer backing disc
+            // ----- LEFT WING: LT + D-Pad Cross Layout (视距 / 缩放) -----
+            val leftCard = RectF(24f, cy - 210f, 384f, cy + 210f)
+            fillPaint.color = Color.argb(232, 245, 248, 255)
+            canvas.drawRoundRect(leftCard, 32f, 32f, fillPaint)
+            strokePaint.color = theme.accentColor
+            strokePaint.strokeWidth = 3.5f
+            canvas.drawRoundRect(leftCard, 32f, 32f, strokePaint)
+
+            labelPaint.color = theme.accentColor
+            val leftTitle = "LT + 十字键"
+            canvas.drawText(leftTitle, leftCard.centerX() - labelPaint.measureText(leftTitle) / 2f, leftCard.top + 48f, labelPaint)
+
+            // Crosshair visual in center of left wing
+            val lcx = leftCard.centerX()
+            val lcy = leftCard.centerY() + 20f
+            fillPaint.color = Color.parseColor("#334155")
+            canvas.drawRoundRect(RectF(lcx - 18f, lcy - 54f, lcx + 18f, lcy + 54f), 8f, 8f, fillPaint)
+            canvas.drawRoundRect(RectF(lcx - 54f, lcy - 18f, lcx + 54f, lcy + 18f), 8f, 8f, fillPaint)
+            // Arrows on D-Pad
+            labelPaint.color = theme.textPrimary
+            drawCenteredText(canvas, "▲ 视距拉近", lcx, lcy - 82f, labelPaint)
+            drawCenteredText(canvas, "▼ 视距拉远", lcx, lcy + 98f, labelPaint)
+            smallPaint.color = theme.textPrimary
+            drawCenteredText(canvas, "◀ 缩小", lcx - 108f, lcy + 7f, smallPaint)
+            drawCenteredText(canvas, "放大 ▶", lcx + 108f, lcy + 7f, smallPaint)
+
+            // ----- RIGHT WING: LT + ABXY Diamond Layout (亮度 / 音量) -----
+            val rightCard = RectF(panel.widthPx - 384f, cy - 210f, panel.widthPx - 24f, cy + 210f)
+            fillPaint.color = Color.argb(232, 245, 248, 255)
+            canvas.drawRoundRect(rightCard, 32f, 32f, fillPaint)
+            strokePaint.color = theme.accentColor
+            strokePaint.strokeWidth = 3.5f
+            canvas.drawRoundRect(rightCard, 32f, 32f, strokePaint)
+
+            labelPaint.color = theme.accentColor
+            val rightTitle = "LT + ABXY"
+            canvas.drawText(rightTitle, rightCard.centerX() - labelPaint.measureText(rightTitle) / 2f, rightCard.top + 48f, labelPaint)
+
+            val rcx = rightCard.centerX()
+            val rcy = rightCard.centerY() + 20f
+            // Top = Y (Brightness +)
+            drawXboxButtonBadge(canvas, rcx - 22f, rcy - 78f, 44f, 44f, "Y")
+            labelPaint.color = theme.textPrimary
+            drawCenteredText(canvas, "亮度 +", rcx, rcy - 114f, labelPaint)
+            // Bottom = A (Brightness -)
+            drawXboxButtonBadge(canvas, rcx - 22f, rcy + 78f, 44f, 44f, "A")
+            drawCenteredText(canvas, "亮度 -", rcx, rcy + 132f, labelPaint)
+            // Left = X (Volume -)
+            drawXboxButtonBadge(canvas, rcx - 98f, rcy, 44f, 44f, "X")
+            smallPaint.color = theme.textPrimary
+            drawCenteredText(canvas, "音量 -", rcx - 76f, rcy + 44f, smallPaint)
+            // Right = B (Volume +)
+            drawXboxButtonBadge(canvas, rcx + 54f, rcy, 44f, 44f, "B")
+            drawCenteredText(canvas, "音量 +", rcx + 76f, rcy + 44f, smallPaint)
+
+            // ----- CENTER: 8-SECTOR RADIAL WHEEL -----
             fillPaint.color = Color.argb(228, 245, 248, 255)
             canvas.drawCircle(cx, cy, outerR + 10f, fillPaint)
             strokePaint.color = theme.accentColor
@@ -976,11 +1166,11 @@ class BuiltinPanelRenderer(
             val sectors = listOf(
                 Pair("home", "回到主页"),
                 Pair("fav1", fav1Label),
-                Pair("dist_far", "视距拉远"),
+                Pair("switcher", "应用切换器"),
                 Pair("keyboard", "软键盘"),
                 Pair("control", "控制中心"),
                 Pair("overview", "全景概览"),
-                Pair("dist_near", "视距拉近"),
+                Pair("recenter", "视角回正"),
                 Pair("fav2", fav2Label)
             )
 
@@ -1002,7 +1192,6 @@ class BuiltinPanelRenderer(
                 strokePaint.strokeWidth = if (isSel) 4f else 2f
                 canvas.drawPath(wedgePath, strokePaint)
 
-                // Sector center for icon + label
                 val midRad = (-90.0 + idx * 45.0) * (PI / 180.0)
                 val midR = (outerR + innerR) * 0.52f
                 val sx = cx + (midR * cos(midRad)).toFloat()
@@ -1013,13 +1202,13 @@ class BuiltinPanelRenderer(
                 drawRadialIcon(canvas, sx, sy - 16f, iconKind, iconCol)
                 labelPaint.color = fg
                 labelPaint.textSize = 21f
-                val trimmed = TextUtils.ellipsize(label, labelPaint, 138f, TextUtils.TruncateAt.END).toString()
+                val trimmed = TextUtils.ellipsize(label, labelPaint, 134f, TextUtils.TruncateAt.END).toString()
                 val tw = labelPaint.measureText(trimmed)
-                canvas.drawText(trimmed, sx - tw / 2f, sy + 30f, labelPaint)
+                canvas.drawText(trimmed, sx - tw / 2f, sy + 28f, labelPaint)
                 labelPaint.textSize = 23f
             }
 
-            // Center Hub
+            // Clean Center Hub (only highlighted sector name + right-stick cue)
             fillPaint.color = Color.argb(248, 255, 255, 255)
             canvas.drawCircle(cx, cy, innerR - 8f, fillPaint)
             strokePaint.color = theme.accentColor
@@ -1028,17 +1217,14 @@ class BuiltinPanelRenderer(
 
             titlePaint.color = theme.accentColor
             titlePaint.textSize = 28f
-            val hubTitle = if (selectedIndex in sectors.indices) sectors[selectedIndex].second else "LT 轮盘"
-            val tTrim = TextUtils.ellipsize(hubTitle, titlePaint, (innerR - 24f) * 2f, TextUtils.TruncateAt.END).toString()
-            val tw = titlePaint.measureText(tTrim)
-            canvas.drawText(tTrim, cx - tw / 2f, cy - 8f, titlePaint)
+            val hubTitle = if (selectedIndex in sectors.indices) sectors[selectedIndex].second else "快捷轮盘"
+            val tTrim = TextUtils.ellipsize(hubTitle, titlePaint, (innerR - 20f) * 2f, TextUtils.TruncateAt.END).toString()
+            canvas.drawText(tTrim, cx - titlePaint.measureText(tTrim) / 2f, cy + 4f, titlePaint)
             titlePaint.textSize = 38f
 
             smallPaint.color = theme.textSecondary
-            val sub1 = "右摇杆选 · 松LT执行"
-            val sub2 = "LT+十字键 缩放/视距"
-            canvas.drawText(sub1, cx - smallPaint.measureText(sub1) / 2f, cy + 28f, smallPaint)
-            canvas.drawText(sub2, cx - smallPaint.measureText(sub2) / 2f, cy + 56f, smallPaint)
+            val sub = "右摇杆选 · 松LT执行"
+            canvas.drawText(sub, cx - smallPaint.measureText(sub) / 2f, cy + 40f, smallPaint)
         } finally {
             surface.unlockCanvasAndPost(canvas)
             panel.hasNewFrame = true
@@ -1156,6 +1342,10 @@ class BuiltinPanelRenderer(
 
     // ==================== VECTOR ICON & BADGE DRAWING HELPERS ====================
 
+    private fun drawCenteredText(canvas: Canvas, text: String, cx: Float, y: Float, paint: Paint) {
+        canvas.drawText(text, cx - paint.measureText(text) / 2f, y, paint)
+    }
+
     private fun drawXboxButtonBadge(canvas: Canvas, x: Float, cy: Float, w: Float, h: Float, badge: String) {
         val isFaceCircle = badge.length == 1 && badge[0] in setOf('A', 'B', 'X', 'Y')
         val bgColor = when (badge) {
@@ -1230,10 +1420,8 @@ class BuiltinPanelRenderer(
         strokePaint.color = strokeCol
         strokePaint.strokeWidth = 2.6f
         canvas.drawRoundRect(body, 4f, 4f, strokePaint)
-        // Battery cap
         fillPaint.color = strokeCol
         canvas.drawRoundRect(RectF(body.right + 1f, cy - 5f, body.right + 5f, cy + 5f), 2f, 2f, fillPaint)
-        // Fill level
         val fillFrac = (pct.coerceIn(0, 100) / 100f)
         val fillW = (w - 6f) * fillFrac
         fillPaint.color = when {
@@ -1249,10 +1437,8 @@ class BuiltinPanelRenderer(
         strokePaint.strokeWidth = 2.8f
         val body = RectF(cx - r * 1.15f, cy - r * 0.65f, cx + r * 1.15f, cy + r * 0.65f)
         canvas.drawRoundRect(body, r * 0.55f, r * 0.55f, strokePaint)
-        // Left D-pad cross
         canvas.drawLine(cx - r * 0.6f, cy - r * 0.25f, cx - r * 0.6f, cy + r * 0.25f, strokePaint)
         canvas.drawLine(cx - r * 0.85f, cy, cx - r * 0.35f, cy, strokePaint)
-        // Right buttons
         fillPaint.color = color
         canvas.drawCircle(cx + r * 0.45f, cy - r * 0.16f, 2.4f, fillPaint)
         canvas.drawCircle(cx + r * 0.72f, cy + r * 0.12f, 2.4f, fillPaint)
@@ -1317,12 +1503,12 @@ class BuiltinPanelRenderer(
                 canvas.drawPath(p, strokePaint)
                 canvas.drawRect(cx - r * 0.6f, cy + 2f, cx + r * 0.6f, cy + r * 0.85f, strokePaint)
             }
+            "switcher" -> drawWindowStackIcon(canvas, cx, cy, r * 0.85f, color)
             "overview" -> {
-                val s = 7f
                 canvas.drawRect(cx - r * 0.8f, cy - r * 0.8f, cx - 2f, cy - 2f, strokePaint)
                 canvas.drawRect(cx + 2f, cy - r * 0.8f, cx + r * 0.8f, cy - 2f, strokePaint)
-                canvas.drawRect(cx - r * 0.8f, cy + 2f, cx - 2f, cy + s + 6f, strokePaint)
-                canvas.drawRect(cx + 2f, cy + 2f, cx + r * 0.8f, cy + s + 6f, strokePaint)
+                canvas.drawRect(cx - r * 0.8f, cy + 2f, cx - 2f, cy + r * 0.8f, strokePaint)
+                canvas.drawRect(cx + 2f, cy + 2f, cx + r * 0.8f, cy + r * 0.8f, strokePaint)
             }
             "control" -> {
                 canvas.drawLine(cx - r, cy - 7f, cx + r, cy - 7f, strokePaint)
@@ -1331,18 +1517,15 @@ class BuiltinPanelRenderer(
                 canvas.drawCircle(cx - 5f, cy - 7f, 5f, fillPaint)
                 canvas.drawCircle(cx + 6f, cy + 7f, 5f, fillPaint)
             }
-            "dist_near" -> {
-                canvas.drawCircle(cx, cy, r * 0.85f, strokePaint)
-                canvas.drawLine(cx - 8f, cy, cx + 8f, cy, strokePaint)
-                canvas.drawLine(cx, cy - 8f, cx, cy + 8f, strokePaint)
-            }
-            "dist_far" -> {
-                canvas.drawCircle(cx, cy, r * 0.85f, strokePaint)
-                canvas.drawLine(cx - 8f, cy, cx + 8f, cy, strokePaint)
+            "recenter" -> {
+                canvas.drawCircle(cx, cy, r * 0.72f, strokePaint)
+                canvas.drawLine(cx - r, cy, cx - r * 0.45f, cy, strokePaint)
+                canvas.drawLine(cx + r * 0.45f, cy, cx + r, cy, strokePaint)
+                canvas.drawLine(cx, cy - r, cx, cy - r * 0.45f, strokePaint)
+                canvas.drawLine(cx, cy + r * 0.45f, cx, cy + r, strokePaint)
             }
             "keyboard" -> drawKeyboardIcon(canvas, cx, cy, r, color)
             else -> {
-                // Star icon for customizable favorite app slots
                 val p = Path()
                 for (i in 0 until 10) {
                     val rad = (i * 36.0 - 90.0) * (PI / 180.0)

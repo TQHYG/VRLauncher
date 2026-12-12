@@ -14,12 +14,6 @@ import kotlin.math.sin
 
 /**
  * OpenGL ES 3.0 stereo VR renderer powered by Google Cardboard OSS SDK.
- * Features:
- * - Concave cylindrical curved panels centered around the user
- * - Smooth 90° auto-rotation & portrait/landscape morphing animation for 3rd-party apps
- * - True 3D 180° card flip on App Launcher to reveal Settings on its back
- * - Smooth flying transition for Top Status Bar & Bottom Gamepad Hint Bar
- * - Floating LT Radial Wheel & Soft Keyboard
  */
 class VrSceneRenderer(
     private val cardboard: CardboardNative,
@@ -97,7 +91,7 @@ class VrSceneRenderer(
         panelManager.redrawDirtyBuiltinPanels()
         panelManager.stepAnimations(dtSec)
 
-        // Smooth flying animation for Top Status Bar & Bottom Hint Bar when switching portrait <-> landscape
+        // Smooth flying animation for Top Status Bar & Bottom Hint Bar
         val baseScale = prefs.panelScale
         val focused = panelManager.getFocusedPanel()
         val focusedHeightM = lerp(PORTRAIT_H, LANDSCAPE_H, focused.currentLandscapeFactor)
@@ -111,7 +105,6 @@ class VrSceneRenderer(
         for (panel in visiblePanels) {
             panel.updateTextureIfReady()
         }
-        // Keep back-side Settings texture fresh when App Launcher is flipped
         if (panelManager.appListPanel.currentFlipDeg > 1f) {
             panelManager.settingsPanel.updateTextureIfReady()
         }
@@ -127,12 +120,12 @@ class VrSceneRenderer(
         val curvature = prefs.panelCurvature
         if (curvature != lastCurvature || unitCurvedMesh == null) {
             lastCurvature = curvature
-            // Unit 1x1 concave cylindrical mesh; scaled dynamically to exact panel width/height for smooth morphing
             unitCurvedMesh = CurvedPanelMesh(width = 1.0f, height = 1.0f, curvature = curvature)
             cachedTopBarMesh = CurvedPanelMesh(width = 1.50f, height = 0.125f, curvature = curvature * 0.45f)
             cachedBottomBarMesh = CurvedPanelMesh(width = 1.66f, height = 0.115f, curvature = curvature * 0.45f)
             cachedKeyboardMesh = CurvedPanelMesh(width = 1.42f, height = 0.55f, curvature = curvature * 0.4f)
-            cachedRadialMesh = CurvedPanelMesh(width = 1.05f, height = 1.05f, curvature = curvature * 0.25f)
+            // Wide curved canvas for Center Radial Wheel + Left D-Pad Wing + Right ABXY Wing
+            cachedRadialMesh = CurvedPanelMesh(width = 1.96f, height = 0.98f, curvature = curvature * 0.35f)
         }
 
         if (cardboard.getHeadPose(headPos, headQuat)) {
@@ -225,7 +218,6 @@ class VrSceneRenderer(
             Matrix.rotateM(modelMat, 0, -panel.currentAngleDeg, 0f, 1f, 0f)
             Matrix.rotateM(modelMat, 0, panel.currentElevDeg, 1f, 0f, 0f)
 
-            // 3D card flip for App Launcher (front = App List, back = Settings)
             var renderPanel = panel
             if (panel.type == PanelType.APP_LIST && panel.currentFlipDeg > 0.1f) {
                 if (panel.currentFlipDeg >= 90f && panelManager.settingsPanel.glTextureId != 0) {
@@ -236,13 +228,18 @@ class VrSceneRenderer(
                 }
             }
 
-            // Smooth Z-roll animation when 3rd-party app auto-rotates (e.g., Bilibili fullscreen)
             if (kotlin.math.abs(panel.currentRollDeg) > 0.1f) {
                 Matrix.rotateM(modelMat, 0, panel.currentRollDeg, 0f, 0f, 1f)
             }
 
             val s = baseScale * panel.currentScale
             Matrix.scaleM(modelMat, 0, panelW * s, panelH * s, s)
+
+            // Never draw virtual mouse cursor on built-in VRLauncher panels;
+            // On 3rd-party apps, respect per-app showCursor setting (default true, off for TV/remote apps).
+            val showCursor = isFocused && !overlayActive &&
+                renderPanel.type == PanelType.THIRD_PARTY_APP &&
+                (renderPanel.appInfo == null || prefs.getAppLaunchConfig(renderPanel.appInfo.packageName).showCursor)
 
             drawSinglePanelMesh(
                 panel = renderPanel,
@@ -252,7 +249,7 @@ class VrSceneRenderer(
                 viewMat = viewMat,
                 projMat = projMat,
                 isFocused = isFocused && !overlayActive,
-                showCursor = isFocused && !overlayActive,
+                showCursor = showCursor,
                 isPaused = panel.isParked,
                 isOpaque = renderPanel.type == PanelType.THIRD_PARTY_APP,
                 texRot = if (renderPanel.type == PanelType.THIRD_PARTY_APP) renderPanel.displayRotation else 0,
@@ -315,7 +312,7 @@ class VrSceneRenderer(
             )
         }
 
-        // 3. Floating VR Soft Keyboard
+        // 3. Floating VR Soft Keyboard (D-Pad navigated, no virtual mouse cursor)
         if (panelManager.showSoftKeyboard && panelManager.softKeyboardPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(modelMat, 0, 0f, -0.44f * baseScale, -(baseDist * 0.80f))
@@ -330,7 +327,7 @@ class VrSceneRenderer(
                 viewMat = viewMat,
                 projMat = projMat,
                 isFocused = true,
-                showCursor = true,
+                showCursor = false,
                 isPaused = false,
                 isOpaque = false,
                 texRot = 0,
@@ -338,10 +335,10 @@ class VrSceneRenderer(
             )
         }
 
-        // 4. Floating LT Right-Stick Radial Wheel (front-and-center)
+        // 4. Floating LT Right-Stick Radial Wheel + Left D-Pad & Right ABXY Wings
         if (panelManager.showRadialWheel && panelManager.radialWheelPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
-            Matrix.translateM(modelMat, 0, 0f, 0f, -(baseDist * 0.72f))
+            Matrix.translateM(modelMat, 0, 0f, 0f, -(baseDist * 0.78f))
             Matrix.scaleM(modelMat, 0, baseScale, baseScale, baseScale)
             val m = cachedRadialMesh!!
             drawSinglePanelMesh(
@@ -513,7 +510,6 @@ class VrSceneRenderer(
                 vRawUv = aUv;
                 vec2 uv = aUv;
                 if (uTexRot == 1) {
-                    // Compensate 90 deg CW content rotation (e.g., Bilibili fullscreen) with 90 deg CCW UV mapping
                     uv = vec2(aUv.y, 1.0 - aUv.x);
                 } else if (uTexRot == 2) {
                     uv = vec2(1.0 - aUv.x, 1.0 - aUv.y);

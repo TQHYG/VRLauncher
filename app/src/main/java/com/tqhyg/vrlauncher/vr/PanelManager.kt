@@ -1,11 +1,13 @@
 package com.tqhyg.vrlauncher.vr
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
 import com.tqhyg.vrlauncher.data.AppInfo
@@ -21,11 +23,12 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * Coordinates all VR panels, 3D card flip (App Launcher <-> Settings),
- * LT Radial Wheel, persistent flying HUD bars, Soft Keyboard, auto-rotation polling,
- * and safe VirtualDisplay lifecycle.
+ * wide LT Radial Wheel with separate D-Pad & ABXY wings, flying HUD bars,
+ * Soft Keyboard, auto-rotation polling, and safe VirtualDisplay lifecycle.
  */
 class PanelManager(
     private val context: Context,
@@ -38,22 +41,20 @@ class PanelManager(
     val builtinRenderer = BuiltinPanelRenderer(prefs, theme)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     val appListPanel = VrPanel("builtin_app_list", PanelType.APP_LIST, "应用桌面", 1280, 720)
     val appSwitcherPanel = VrPanel("builtin_switcher", PanelType.APP_SWITCHER, "已打开应用", 1280, 720)
     val settingsPanel = VrPanel("builtin_settings", PanelType.SETTINGS, "设置", 1280, 720)
     val controlCenterPanel = VrPanel("builtin_control_center", PanelType.CONTROL_CENTER, "控制中心", 1280, 720)
 
-    // Persistent floating HUD bars, Soft Keyboard & LT Radial Wheel
+    // Persistent floating HUD bars, Soft Keyboard & wide LT Radial Wheel (with left/right shortcut wings)
     val topStatusBarPanel = VrPanel("hud_top_status", PanelType.TOP_STATUS_BAR, "状态栏", 1280, 104)
     val bottomHintBarPanel = VrPanel("hud_bottom_hint", PanelType.BOTTOM_HINT_BAR, "操作提示", 1280, 92)
     val softKeyboardPanel = VrPanel("hud_soft_keyboard", PanelType.SOFT_KEYBOARD, "软键盘", 1280, 500)
-    val radialWheelPanel = VrPanel("hud_radial_wheel", PanelType.RADIAL_WHEEL, "快捷轮盘", 900, 900)
+    val radialWheelPanel = VrPanel("hud_radial_wheel", PanelType.RADIAL_WHEEL, "快捷轮盘", 1680, 840)
 
-    /** All 3rd-party app panels (both active and paused/grayed-out stay in the tile arc!). */
     val thirdPartyPanels = CopyOnWriteArrayList<VrPanel>()
-
-    /** Pending panels waiting for GL thread to create their SurfaceTexture & VirtualDisplay. */
     val pendingGlInitPanels = CopyOnWriteArrayList<VrPanel>()
 
     @Volatile
@@ -108,9 +109,20 @@ class PanelManager(
     @Volatile
     var vpnOn: Boolean = false
 
+    @Volatile
+    var mediaVolumePct: Int = 50
+
+    @Volatile
+    var brightnessLevel: Int = 140
+
     private var lastStatusPollMs: Long = 0L
     private var lastRotationPollMs: Long = 0L
     private var lastHintSignature: String = ""
+
+    init {
+        mediaVolumePct = readSystemMediaVolumePct()
+        brightnessLevel = readSystemBrightness()
+    }
 
     fun loadInstalledAppsAsync() {
         isAppsLoading = true
@@ -123,10 +135,6 @@ class PanelManager(
         }.start()
     }
 
-    /**
-     * Settings panel is hidden from the always-visible arc and lives on the back of App Launcher
-     * (3D-flipped via X on App Launcher or LT+Y).
-     */
     fun getVisiblePanels(): List<VrPanel> {
         val list = mutableListOf<VrPanel>()
         list.add(appListPanel)
@@ -145,7 +153,6 @@ class PanelManager(
         }
     }
 
-    /** Returns settingsPanel when App Launcher is focused and flipped 180° to its back side. */
     fun getActiveNavPanel(): VrPanel {
         val focused = getFocusedPanel()
         return if (focused.id == appListPanel.id && isAppListFlippedToSettings) {
@@ -155,10 +162,18 @@ class PanelManager(
         }
     }
 
+    /** Triggers a crisp scale-in pop animation on the App Launcher card (for alphabet picker transitions). */
+    fun triggerAppListZoom() {
+        appListPanel.currentScale = 0.84f
+        appListPanel.needsCanvasRedraw = true
+        bottomHintBarPanel.needsCanvasRedraw = true
+    }
+
     fun toggleAppListSettingsFlip() {
         isAppListFlippedToSettings = !isAppListFlippedToSettings
         appListPanel.targetFlipDeg = if (isAppListFlippedToSettings) 180f else 0f
         builtinRenderer.appMenuTarget = null
+        builtinRenderer.alphabetPickerOpen = false
         settingsPanel.needsCanvasRedraw = true
         appListPanel.needsCanvasRedraw = true
         bottomHintBarPanel.needsCanvasRedraw = true
@@ -204,6 +219,7 @@ class PanelManager(
         isAppListFlippedToSettings = false
         appListPanel.targetFlipDeg = 0f
         builtinRenderer.appMenuTarget = null
+        builtinRenderer.alphabetPickerOpen = false
         focusPanel(appListPanel)
         appListPanel.needsCanvasRedraw = true
     }
@@ -220,6 +236,7 @@ class PanelManager(
         showSoftKeyboard = false
         if (showControlCenter) {
             overviewMode = false
+            mediaVolumePct = readSystemMediaVolumePct()
             controlCenterPanel.needsCanvasRedraw = true
             focusPanel(controlCenterPanel)
         } else {
@@ -257,7 +274,6 @@ class PanelManager(
         val nextIdx = if (mag < 0.30f) {
             -1
         } else {
-            // 0 = Up (0°), clockwise every 45°; ry is negative when pushing stick UP
             val deg = (atan2(rx.toDouble(), -ry.toDouble()) * (180.0 / PI) + 360.0) % 360.0
             (((deg + 22.5) / 45.0).toInt()) % 8
         }
@@ -267,15 +283,25 @@ class PanelManager(
         }
     }
 
-    fun executeRadialWheelSector(idx: Int) {
+    /**
+     * 8 non-distance wheel sectors:
+     * 0=回到主页, 1=常用应用1, 2=应用切换器, 3=软键盘, 4=控制中心, 5=全景概览, 6=视角回正, 7=常用应用2
+     */
+    fun executeRadialWheelSector(idx: Int, onRecenterView: () -> Unit) {
         when (idx) {
             0 -> focusHome()
             1 -> launchFavoriteSlot(1)
-            2 -> adjustPanelDistance(0.25f)
+            2 -> {
+                overviewMode = false
+                focusPanel(appSwitcherPanel)
+            }
             3 -> toggleSoftKeyboard()
             4 -> toggleControlCenter()
             5 -> toggleOverview()
-            6 -> adjustPanelDistance(-0.25f)
+            6 -> {
+                onRecenterView()
+                showToast("视角已回正")
+            }
             7 -> launchFavoriteSlot(2)
         }
     }
@@ -291,6 +317,45 @@ class PanelManager(
         settingsPanel.needsCanvasRedraw = true
         showToast(String.format("面板缩放：%.0f%%", prefs.panelScale * 100f))
     }
+
+    fun setMediaVolumePercent(pct: Int) {
+        val clamped = pct.coerceIn(0, 100)
+        mediaVolumePct = clamped
+        val am = audioManager
+        if (am != null) {
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val targetIdx = ((clamped / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
+            runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0) }
+        }
+        controlCenterPanel.needsCanvasRedraw = true
+        showToast("媒体音量：$clamped%")
+    }
+
+    fun adjustMediaVolumeByPercent(deltaPct: Int) {
+        mediaVolumePct = readSystemMediaVolumePct()
+        setMediaVolumePercent(mediaVolumePct + deltaPct)
+    }
+
+    fun adjustBrightnessByStep(delta: Int) {
+        brightnessLevel = (readSystemBrightness() + delta).coerceIn(15, 255)
+        val pct = ((brightnessLevel / 255f) * 100f).roundToInt()
+        val levelToSet = brightnessLevel
+        Thread {
+            runCatching { privilegeManager.service?.setBrightness(levelToSet) }
+        }.start()
+        showToast("屏幕亮度：$pct%")
+    }
+
+    private fun readSystemMediaVolumePct(): Int {
+        val am = audioManager ?: return mediaVolumePct
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return ((cur * 100f) / max).roundToInt().coerceIn(0, 100)
+    }
+
+    private fun readSystemBrightness(): Int = runCatching {
+        Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, brightnessLevel)
+    }.getOrDefault(brightnessLevel).coerceIn(15, 255)
 
     fun pinFavoriteApp(slot: Int, app: AppInfo) {
         if (slot == 1) {
@@ -447,7 +512,6 @@ class PanelManager(
 
                 if (displayId >= 0) {
                     panel.displayId = displayId
-                    // Prevent system IME from popping up on Display 0 over the VR screen!
                     runCatching { svc.setDisplayImePolicy(displayId, prefs.imeDisplayPolicy) }
                     val launched = runCatching {
                         svc.launchAppOnDisplay(app.packageName, app.activityName, displayId)
@@ -466,15 +530,9 @@ class PanelManager(
         }
     }
 
-    /**
-     * Polls:
-     * 1) Fast (~350ms): VirtualDisplay rotation for active 3rd-party apps (auto-rotation + animation)
-     * 2) Normal (~1200ms): Wi-Fi, Bluetooth, VPN, Clock
-     */
     fun pollSystemStatusIfNeeded() {
         val now = System.currentTimeMillis()
 
-        // 1. Fast rotation polling for active 3rd-party apps
         if (now - lastRotationPollMs >= 350L) {
             lastRotationPollMs = now
             val svc = privilegeManager.service
@@ -492,11 +550,11 @@ class PanelManager(
             }
         }
 
-        // 2. Status bar polling (1.2s)
         if (now - lastStatusPollMs < 1200L) return
         lastStatusPollMs = now
 
         vpnOn = detectVpnActive()
+        mediaVolumePct = readSystemMediaVolumePct()
         topStatusBarPanel.needsCanvasRedraw = true
         val svc = privilegeManager.service ?: return
         Thread {
@@ -530,7 +588,8 @@ class PanelManager(
                 privilegeStatus = privilegeManager.status.value,
                 hudToast = hudToast,
                 onLaunchApp = { launchOrFocusApp(it) },
-                onPinFavorite = { slot, app -> pinFavoriteApp(slot, app) }
+                onPinFavorite = { slot, app -> pinFavoriteApp(slot, app) },
+                onAlphabetChanged = { triggerAppListZoom() }
             )
         }
         if (appSwitcherPanel.needsCanvasRedraw) {
@@ -564,6 +623,7 @@ class PanelManager(
                 wifiOn = wifiOn,
                 btOn = btOn,
                 vpnOn = vpnOn,
+                volumePct = mediaVolumePct,
                 onToggleWifi = {
                     wifiOn = !wifiOn
                     Thread { runCatching { privilegeManager.service?.setWifiEnabled(wifiOn) } }.start()
@@ -576,12 +636,7 @@ class PanelManager(
                     controlCenterPanel.needsCanvasRedraw = true
                     topStatusBarPanel.needsCanvasRedraw = true
                 },
-                onVolumeDown = {
-                    Thread { runCatching { privilegeManager.service?.adjustMediaVolume(-2) } }.start()
-                },
-                onVolumeUp = {
-                    Thread { runCatching { privilegeManager.service?.adjustMediaVolume(2) } }.start()
-                },
+                onVolumeStep = { delta -> adjustMediaVolumeByPercent(delta) },
                 onToggleKeyboard = { toggleSoftKeyboard() },
                 onExitVr = onExitVr,
                 onDismissNotification = { key ->
@@ -652,12 +707,10 @@ class PanelManager(
         val back = if (prefs.xboxABackBConfirm) "A" else "B"
         if (showRadialWheel) {
             return listOf(
-                BuiltinPanelRenderer.HintChip("RS", "选择扇区松开执行"),
-                BuiltinPanelRenderer.HintChip("D-PAD", "缩放/视距"),
-                BuiltinPanelRenderer.HintChip("A", "回正"),
-                BuiltinPanelRenderer.HintChip("B", "软键盘"),
-                BuiltinPanelRenderer.HintChip("X", "控制中心"),
-                BuiltinPanelRenderer.HintChip("Y", "设置")
+                BuiltinPanelRenderer.HintChip("RS", "选扇区松LT执行"),
+                BuiltinPanelRenderer.HintChip("D-PAD", "视距/缩放"),
+                BuiltinPanelRenderer.HintChip("X/B", "音量-/+"),
+                BuiltinPanelRenderer.HintChip("Y/A", "亮度+/-")
             )
         }
         if (showSoftKeyboard) {
@@ -678,14 +731,22 @@ class PanelManager(
             )
         }
         return when (getActiveNavPanel().type) {
-            PanelType.APP_LIST -> listOf(
-                BuiltinPanelRenderer.HintChip(confirm, "启动"),
-                BuiltinPanelRenderer.HintChip("X", "翻转设置"),
-                BuiltinPanelRenderer.HintChip("Y", "应用配置"),
-                BuiltinPanelRenderer.HintChip("LB/RB", "切面板"),
-                BuiltinPanelRenderer.HintChip("LT", "轮盘"),
-                BuiltinPanelRenderer.HintChip("RS", "回正")
-            )
+            PanelType.APP_LIST -> if (builtinRenderer.alphabetPickerOpen) {
+                listOf(
+                    BuiltinPanelRenderer.HintChip("D-PAD", "选首字母"),
+                    BuiltinPanelRenderer.HintChip(confirm, "应用筛选"),
+                    BuiltinPanelRenderer.HintChip(back, "关闭字母表")
+                )
+            } else {
+                listOf(
+                    BuiltinPanelRenderer.HintChip(confirm, "启动"),
+                    BuiltinPanelRenderer.HintChip(back, "字母筛选"),
+                    BuiltinPanelRenderer.HintChip("X", "翻转设置"),
+                    BuiltinPanelRenderer.HintChip("Y", "应用配置"),
+                    BuiltinPanelRenderer.HintChip("LB/RB", "切面板"),
+                    BuiltinPanelRenderer.HintChip("LT", "轮盘")
+                )
+            }
             PanelType.SETTINGS -> listOf(
                 BuiltinPanelRenderer.HintChip("D-PAD", "选择"),
                 BuiltinPanelRenderer.HintChip(confirm, "修改"),
@@ -709,6 +770,7 @@ class PanelManager(
                 BuiltinPanelRenderer.HintChip("LT", "轮盘")
             )
             PanelType.CONTROL_CENTER -> listOf(
+                BuiltinPanelRenderer.HintChip("D-PAD", "选通知/滑音量"),
                 BuiltinPanelRenderer.HintChip(confirm, "切换/清通知"),
                 BuiltinPanelRenderer.HintChip(back, "隐藏"),
                 BuiltinPanelRenderer.HintChip("LT", "轮盘")

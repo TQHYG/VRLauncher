@@ -17,8 +17,8 @@ import kotlin.math.abs
 
 /**
  * Handles Xbox Bluetooth gamepad input using user-calibrated GamepadMapping from:
- * 1) Primary: kernel-level exclusive EVIOCGRAB raw evdev stream (immune to VirtualDisplay focus stealing!)
- * 2) Fallback: Activity KeyEvent/MotionEvent (when running without Root / evdev access)
+ * 1) Primary: kernel-level exclusive EVIOCGRAB raw evdev stream
+ * 2) Fallback: Activity KeyEvent/MotionEvent
  */
 class XboxInputController(
     private val prefs: VrPreferences,
@@ -78,7 +78,6 @@ class XboxInputController(
     // ==================== PRIMARY: RAW EVDEV + USER-CALIBRATED MAPPING ====================
 
     fun onRawEvdevKey(linuxCode: Int, value: Int) {
-        // CRITICAL: Ignore Linux evdev auto-repeat (value == 2); otherwise holding X/Start cancels long-press!
         if (value == 2) return
         val isDown = value == 1
 
@@ -141,7 +140,7 @@ class XboxInputController(
         }
     }
 
-    // ==================== FALLBACK: ACTIVITY INPUT EVENTS (Non-Root Shell Mode) ====================
+    // ==================== FALLBACK: ACTIVITY INPUT EVENTS ====================
 
     fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (evdevGrabActive) return true
@@ -247,36 +246,32 @@ class XboxInputController(
         val selectedSector = panelManager.radialWheelSelectedIndex
         panelManager.setRadialWheelVisible(false)
         if (!ltComboUsed && selectedSector >= 0) {
-            panelManager.executeRadialWheelSector(selectedSector)
+            panelManager.executeRadialWheelSector(selectedSector, onRecenterView)
         }
     }
 
     private fun dispatchActionDown(action: GamepadAction) {
-        // LT combo shortcuts while holding LT
+        // LT + ABXY physical diamond shortcuts: X(left)=Vol-, B(right)=Vol+, Y(top)=Bright+, A(bottom)=Bright-
         if (isLtPressed && action != GamepadAction.BTN_LT) {
             when (action) {
-                GamepadAction.BTN_A -> {
+                GamepadAction.BTN_X -> {
                     ltComboUsed = true
-                    onRecenterView()
-                    panelManager.showToast("视角已回正")
+                    panelManager.adjustMediaVolumeByPercent(-10)
                     return
                 }
                 GamepadAction.BTN_B -> {
                     ltComboUsed = true
-                    panelManager.setRadialWheelVisible(false)
-                    panelManager.toggleSoftKeyboard()
-                    return
-                }
-                GamepadAction.BTN_X -> {
-                    ltComboUsed = true
-                    panelManager.setRadialWheelVisible(false)
-                    panelManager.toggleControlCenter()
+                    panelManager.adjustMediaVolumeByPercent(10)
                     return
                 }
                 GamepadAction.BTN_Y -> {
                     ltComboUsed = true
-                    panelManager.setRadialWheelVisible(false)
-                    panelManager.openSettingsCard()
+                    panelManager.adjustBrightnessByStep(26)
+                    return
+                }
+                GamepadAction.BTN_A -> {
+                    ltComboUsed = true
+                    panelManager.adjustBrightnessByStep(-26)
                     return
                 }
                 else -> {}
@@ -342,7 +337,6 @@ class XboxInputController(
     }
 
     fun tick(dtSec: Float) {
-        // When LT Radial Wheel is open, Right Stick selects one of 8 sectors
         if (isLtPressed && panelManager.showRadialWheel) {
             panelManager.updateRadialWheelSelection(rightStickX, rightStickY)
             return
@@ -354,12 +348,16 @@ class XboxInputController(
             panelManager.getActiveNavPanel()
         }
 
-        if (leftStickX != 0f || leftStickY != 0f) {
+        // Only move virtual mouse cursor on 3rd-party app panels that have showCursor enabled
+        val cursorEnabledOnTarget = activeTarget.type == PanelType.THIRD_PARTY_APP &&
+            (activeTarget.appInfo == null || prefs.getAppLaunchConfig(activeTarget.appInfo.packageName).showCursor)
+
+        if (cursorEnabledOnTarget && (leftStickX != 0f || leftStickY != 0f)) {
             val speed = 0.72f * prefs.cursorSensitivity
             activeTarget.cursorU = (activeTarget.cursorU + leftStickX * speed * dtSec).coerceIn(0f, 1f)
             activeTarget.cursorV = (activeTarget.cursorV + leftStickY * speed * dtSec).coerceIn(0f, 1f)
 
-            if (isRtPressed && activeTarget.type == PanelType.THIRD_PARTY_APP && activeTarget.displayId >= 0) {
+            if (isRtPressed && activeTarget.displayId >= 0) {
                 val now = SystemClock.uptimeMillis()
                 if (now - lastTouchInjectMs >= 16L) {
                     lastTouchInjectMs = now
@@ -397,8 +395,7 @@ class XboxInputController(
     private fun beginRtClick() {
         isRtPressed = true
         if (panelManager.showSoftKeyboard) {
-            val kb = panelManager.softKeyboardPanel
-            panelManager.builtinRenderer.clickAtNormalized(kb, kb.cursorU, kb.cursorV)
+            panelManager.builtinRenderer.activateFocusedItem(panelManager.softKeyboardPanel)
             return
         }
         val active = panelManager.getActiveNavPanel()
@@ -407,8 +404,13 @@ class XboxInputController(
             return
         }
         if (active.type != PanelType.THIRD_PARTY_APP) {
-            panelManager.builtinRenderer.clickAtNormalized(active, active.cursorU, active.cursorV)
+            panelManager.builtinRenderer.activateFocusedItem(active)
         } else if (active.displayId >= 0) {
+            val cursorEnabled = active.appInfo == null || prefs.getAppLaunchConfig(active.appInfo.packageName).showCursor
+            if (!cursorEnabled) {
+                injectKeyTap(active.displayId, KeyEvent.KEYCODE_DPAD_CENTER)
+                return
+            }
             activeTouchDownTime = SystemClock.uptimeMillis()
             val x = active.cursorU * active.effectiveWidthPx
             val y = active.cursorV * active.effectiveHeightPx
@@ -429,6 +431,8 @@ class XboxInputController(
         if (panelManager.showSoftKeyboard) return
         val active = panelManager.getActiveNavPanel()
         if (active.type == PanelType.THIRD_PARTY_APP && active.displayId >= 0) {
+            val cursorEnabled = active.appInfo == null || prefs.getAppLaunchConfig(active.appInfo.packageName).showCursor
+            if (!cursorEnabled) return
             val x = active.cursorU * active.effectiveWidthPx
             val y = active.cursorV * active.effectiveHeightPx
             val downTime = activeTouchDownTime
@@ -487,6 +491,13 @@ class XboxInputController(
             return
         }
         val focused = panelManager.getFocusedPanel()
+        if (focused.type == PanelType.APP_LIST) {
+            // On App Launcher: Back button (A by default, or B if A/B swapped) toggles 26-letter picker with zoom animation!
+            panelManager.builtinRenderer.alphabetPickerOpen = !panelManager.builtinRenderer.alphabetPickerOpen
+            panelManager.builtinRenderer.resetSelection(focused.id)
+            panelManager.triggerAppListZoom()
+            return
+        }
         if (focused.type == PanelType.THIRD_PARTY_APP && focused.displayId >= 0) {
             injectKeyTap(focused.displayId, KeyEvent.KEYCODE_BACK)
         } else {
@@ -504,10 +515,7 @@ class XboxInputController(
         }
         val focused = panelManager.getFocusedPanel()
         when (focused.type) {
-            PanelType.APP_LIST -> {
-                // X on App Launcher smoothly 3D-flips card to reveal Settings on its back (and back again!)
-                panelManager.toggleAppListSettingsFlip()
-            }
+            PanelType.APP_LIST -> panelManager.toggleAppListSettingsFlip()
             PanelType.APP_SWITCHER -> panelManager.showToast("提示：长按 X 键关闭并回收当前选中的应用")
             PanelType.THIRD_PARTY_APP -> if (focused.displayId >= 0) injectKeyTap(focused.displayId, KeyEvent.KEYCODE_MENU)
             else -> panelManager.focusPanel(panelManager.appSwitcherPanel)
@@ -528,6 +536,7 @@ class XboxInputController(
                 } else {
                     val app = panelManager.builtinRenderer.getSelectedPayload(focused.id) as? AppInfo
                     if (app != null) {
+                        panelManager.builtinRenderer.alphabetPickerOpen = false
                         panelManager.builtinRenderer.appMenuTarget = app
                         panelManager.builtinRenderer.resetSelection(focused.id)
                     }
@@ -540,13 +549,13 @@ class XboxInputController(
     }
 
     private fun handleDpad(dCol: Int, dRow: Int, keyCode: Int) {
-        // LT + D-Pad combos: Up/Down = Panel Scale, Left/Right = Panel Distance
+        // LT + D-Pad: Up = closer (-0.2m), Down = farther (+0.2m), Left = smaller (-10%), Right = larger (+10%)
         if (isLtPressed) {
             ltComboUsed = true
-            if (dRow < 0) panelManager.adjustPanelScale(0.1f)
-            else if (dRow > 0) panelManager.adjustPanelScale(-0.1f)
-            if (dCol < 0) panelManager.adjustPanelDistance(-0.2f)
-            else if (dCol > 0) panelManager.adjustPanelDistance(0.2f)
+            if (dRow < 0) panelManager.adjustPanelDistance(-0.2f)
+            else if (dRow > 0) panelManager.adjustPanelDistance(0.2f)
+            if (dCol < 0) panelManager.adjustPanelScale(-0.1f)
+            else if (dCol > 0) panelManager.adjustPanelScale(0.1f)
             return
         }
         if (panelManager.showSoftKeyboard) {
@@ -559,6 +568,14 @@ class XboxInputController(
             return
         }
         val active = panelManager.getActiveNavPanel()
+        // Control Center Volume Slider: D-Pad Left/Right slides media volume smoothly when focused
+        if (active.type == PanelType.CONTROL_CENTER &&
+            dCol != 0 &&
+            panelManager.builtinRenderer.getSelectedRegionId(active.id) == "volume_slider"
+        ) {
+            panelManager.adjustMediaVolumeByPercent(dCol * 5)
+            return
+        }
         if (active.type != PanelType.THIRD_PARTY_APP) {
             panelManager.builtinRenderer.moveFocus(active, dCol, dRow)
         } else if (active.displayId >= 0) {
