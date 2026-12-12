@@ -1094,6 +1094,132 @@ class BuiltinPanelRenderer(
         }
     }
 
+    // ==================== 6B. FLOATING 3D VR TOAST BANNER ====================
+
+    fun renderToastBanner(
+        panel: VrPanel,
+        appLabel: String?,
+        text: String,
+        isCustomFallback: Boolean,
+        alpha: Float
+    ) {
+        val surface = panel.surface ?: return
+        val canvas = runCatching { surface.lockHardwareCanvas() }.getOrNull() ?: return
+        try {
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            val clampedAlpha = alpha.coerceIn(0f, 1f)
+            if (clampedAlpha <= 0.01f || text.isBlank()) return
+
+            val aInt = (clampedAlpha * 255f).toInt().coerceIn(0, 255)
+            val padX = 24f
+            val padY = 14f
+
+            // Measure content to size the floating pill dynamically (centered)
+            val tagText = appLabel?.take(14)?.takeIf { it.isNotBlank() }
+            val tagPadH = 18f
+            val tagW = if (tagText != null) (smallPaint.measureText(tagText) + tagPadH * 2f) else 0f
+            val tagGap = if (tagText != null) 18f else 0f
+
+            val maxBodyWidth = (panel.widthPx - 96f - tagW - tagGap).coerceAtLeast(320f)
+            val lines = wrapTextLines(text, bodyPaint, maxBodyWidth, maxLines = 2)
+            val textW = lines.maxOfOrNull { bodyPaint.measureText(it) } ?: 0f
+
+            val pillW = (padX * 2f + tagW + tagGap + textW).coerceIn(320f, panel.widthPx - 24f)
+            val pillH = if (lines.size > 1) 118f else 88f
+            val left = (panel.widthPx - pillW) / 2f
+            val top = (panel.heightPx - pillH) / 2f
+            val rect = RectF(left, top, left + pillW, top + pillH)
+
+            // Background capsule with alpha fade
+            fillPaint.color = Color.argb(
+                ((Color.alpha(theme.hudBarBg) * clampedAlpha).toInt()).coerceIn(0, 245),
+                Color.red(theme.hudBarBg),
+                Color.green(theme.hudBarBg),
+                Color.blue(theme.hudBarBg)
+            )
+            canvas.drawRoundRect(rect, pillH * 0.48f, pillH * 0.48f, fillPaint)
+
+            // Accent / amber border
+            val borderBase = if (isCustomFallback) 0xFFFFB74D.toInt() else theme.accent
+            strokePaint.color = Color.argb(
+                (aInt * 0.85f).toInt().coerceIn(0, 255),
+                Color.red(borderBase),
+                Color.green(borderBase),
+                Color.blue(borderBase)
+            )
+            strokePaint.strokeWidth = 3f
+            canvas.drawRoundRect(rect, pillH * 0.48f, pillH * 0.48f, strokePaint)
+
+            var curX = left + padX
+            val cy = rect.centerY()
+
+            // Optional source App pill badge
+            if (tagText != null) {
+                val badgeH = 44f
+                val badgeRect = RectF(curX, cy - badgeH / 2f, curX + tagW, cy + badgeH / 2f)
+                fillPaint.color = Color.argb(
+                    (aInt * 0.90f).toInt().coerceIn(0, 255),
+                    Color.red(borderBase),
+                    Color.green(borderBase),
+                    Color.blue(borderBase)
+                )
+                canvas.drawRoundRect(badgeRect, 22f, 22f, fillPaint)
+
+                smallPaint.color = Color.argb(aInt, 16, 20, 28)
+                val tw = smallPaint.measureText(tagText)
+                canvas.drawText(tagText, badgeRect.centerX() - tw / 2f, cy + 8f, smallPaint)
+                curX += tagW + tagGap
+            }
+
+            // Toast body text (1 or 2 centered lines)
+            bodyPaint.color = Color.argb(
+                aInt,
+                Color.red(theme.textPrimary),
+                Color.green(theme.textPrimary),
+                Color.blue(theme.textPrimary)
+            )
+            if (lines.size == 1) {
+                canvas.drawText(lines[0], curX, cy + 10f, bodyPaint)
+            } else {
+                canvas.drawText(lines[0], curX, cy - 8f, bodyPaint)
+                canvas.drawText(lines[1], curX, cy + 28f, bodyPaint)
+            }
+        } finally {
+            surface.unlockCanvasAndPost(canvas)
+            panel.hasNewFrame = true
+            panel.needsCanvasRedraw = false
+        }
+    }
+
+    private fun wrapTextLines(
+        text: String,
+        paint: Paint,
+        maxWidth: Float,
+        maxLines: Int
+    ): List<String> {
+        val cleaned = text.replace('
+', ' ').replace('', ' ').trim()
+        if (cleaned.isEmpty()) return emptyList()
+        if (paint.measureText(cleaned) <= maxWidth) return listOf(cleaned)
+
+        val result = mutableListOf<String>()
+        var start = 0
+        while (start < cleaned.length && result.size < maxLines) {
+            val isLast = result.size == maxLines - 1
+            val count = paint.breakText(cleaned, start, cleaned.length, true, maxWidth, null)
+            if (count <= 0) break
+            val end = (start + count).coerceAtMost(cleaned.length)
+            if (isLast && end < cleaned.length) {
+                val slice = cleaned.substring(start, (end - 1).coerceAtLeast(start)) + "…"
+                result.add(slice)
+            } else {
+                result.add(cleaned.substring(start, end))
+            }
+            start = end
+        }
+        return result
+    }
+
     // ==================== 7. WIDE LT RADIAL WHEEL + LEFT D-PAD WING + RIGHT ABXY WING ====================
 
     fun renderRadialWheel(

@@ -1,11 +1,18 @@
 package com.tqhyg.vrlauncher.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -21,6 +28,7 @@ import com.tqhyg.vrlauncher.privileged.PrivilegeStatus
 import com.tqhyg.vrlauncher.vr.CardboardNative
 import com.tqhyg.vrlauncher.vr.PanelManager
 import com.tqhyg.vrlauncher.vr.VrSceneRenderer
+import com.tqhyg.vrlauncher.xposed.VrToastContract
 import kotlinx.coroutines.launch
 
 class VrSpaceActivity : AppCompatActivity() {
@@ -33,6 +41,35 @@ class VrSpaceActivity : AppCompatActivity() {
     private lateinit var panelManager: PanelManager
     private lateinit var inputController: XboxInputController
     private lateinit var glSurfaceView: GLSurfaceView
+
+    private val leaseHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var isVrForeground = false
+    private var toastReceiverRegistered = false
+
+    private val toastLeaseRunnable = object : Runnable {
+        override fun run() {
+            if (!isVrForeground) return
+            renewVrToastLeaseAsync()
+            leaseHandler.postDelayed(this, VrToastContract.LEASE_RENEW_INTERVAL_MS)
+        }
+    }
+
+    private val vrToastReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != VrToastContract.ACTION_VR_TOAST) return
+            val pkg = intent.getStringExtra(VrToastContract.EXTRA_PACKAGE).orEmpty()
+            val text = intent.getStringExtra(VrToastContract.EXTRA_TEXT).orEmpty()
+            val duration = intent.getIntExtra(VrToastContract.EXTRA_DURATION, 0)
+            val isCustom = intent.getBooleanExtra(VrToastContract.EXTRA_IS_CUSTOM, false)
+            panelManager.enqueueExternalToast(
+                packageName = pkg,
+                text = text,
+                duration = duration,
+                isCustomFallback = isCustom
+            )
+        }
+    }
 
     private val gamepadCallback = object : IGamepadCallback.Stub() {
         override fun onRawEvdevKey(linuxCode: Int, value: Int) {
@@ -112,7 +149,10 @@ class VrSpaceActivity : AppCompatActivity() {
                     status == PrivilegeStatus.CONNECTED_SHIZUKU_ROOT ||
                     status == PrivilegeStatus.CONNECTED_SHIZUKU_SHELL
                 ) {
-                    startExclusiveGamepadGrab()
+                    if (isVrForeground) {
+                        startExclusiveGamepadGrab()
+                        renewVrToastLeaseAsync()
+                    }
                 }
             }
         }
@@ -141,9 +181,50 @@ class VrSpaceActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun renewVrToastLeaseAsync() {
+        val until = System.currentTimeMillis() + VrToastContract.LEASE_DURATION_MS
+        Thread {
+            runCatching {
+                privilegeManager.service?.setVrToastLeaseUntil(until)
+            }
+        }.start()
+    }
+
+    private fun clearVrToastLeaseAsync() {
+        Thread {
+            runCatching {
+                privilegeManager.service?.setVrToastLeaseUntil(0L)
+            }
+        }.start()
+    }
+
+    private fun registerVrToastReceiver() {
+        if (toastReceiverRegistered) return
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                vrToastReceiver,
+                IntentFilter(VrToastContract.ACTION_VR_TOAST),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            toastReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterVrToastReceiver() {
+        if (!toastReceiverRegistered) return
+        runCatching { unregisterReceiver(vrToastReceiver) }
+        toastReceiverRegistered = false
+    }
+
     override fun onResume() {
         super.onResume()
+        isVrForeground = true
         enterImmersiveFullscreen()
+        registerVrToastReceiver()
+        leaseHandler.removeCallbacks(toastLeaseRunnable)
+        leaseHandler.post(toastLeaseRunnable)
+
         cardboard.resume()
         glSurfaceView.onResume()
         if (privilegeManager.service != null) {
@@ -153,6 +234,10 @@ class VrSpaceActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        isVrForeground = false
+        leaseHandler.removeCallbacks(toastLeaseRunnable)
+        clearVrToastLeaseAsync()
+        unregisterVrToastReceiver()
         stopExclusiveGamepadGrab()
         glSurfaceView.onPause()
         cardboard.pause()
@@ -160,6 +245,10 @@ class VrSpaceActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        isVrForeground = false
+        leaseHandler.removeCallbacks(toastLeaseRunnable)
+        clearVrToastLeaseAsync()
+        unregisterVrToastReceiver()
         stopExclusiveGamepadGrab()
         panelManager.releaseAllOnExit()
         cardboard.destroy()

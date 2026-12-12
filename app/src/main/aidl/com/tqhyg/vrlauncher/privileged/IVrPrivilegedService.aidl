@@ -44,5 +44,8 @@ interface IVrPrivilegedService {
     boolean setBrightness(int level0To255);
     boolean adjustMediaVolume(int deltaSteps);
 
+    /** Updates Settings.Global vrlauncher_vr_active_until lease timestamp (0 = inactive, pass-through). */
+    boolean setVrToastLeaseUntil(long epochMs);
+
     void destroy();
 }

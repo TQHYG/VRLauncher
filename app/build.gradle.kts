@@ -93,4 +93,7 @@ dependencies {
     val libsuVersion = "6.0.0"
     implementation("com.github.topjohnwu.libsu:core:$libsuVersion")
     implementation("com.github.topjohnwu.libsu:service:$libsuVersion")
+
+    // LSPosed / Xposed API (compileOnly; provided at runtime by LSPosed in system_server)
+    compileOnly("de.robv.android.xposed:api:82")
 }

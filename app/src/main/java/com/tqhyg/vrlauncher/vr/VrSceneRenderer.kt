@@ -41,6 +41,7 @@ class VrSceneRenderer(
     private var cachedBottomBarMesh: CurvedPanelMesh? = null
     private var cachedKeyboardMesh: CurvedPanelMesh? = null
     private var cachedRadialMesh: CurvedPanelMesh? = null
+    private var cachedToastBannerMesh: CurvedPanelMesh? = null
 
     // Smoothly animated flying HUD vertical offsets
     private var currentHudTopY = 0.64f
@@ -116,6 +117,9 @@ class VrSceneRenderer(
         if (panelManager.showRadialWheel) {
             panelManager.radialWheelPanel.updateTextureIfReady()
         }
+        if (panelManager.toastBannerAlpha > 0.01f) {
+            panelManager.toastBannerPanel.updateTextureIfReady()
+        }
 
         val curvature = prefs.panelCurvature
         if (curvature != lastCurvature || unitCurvedMesh == null) {
@@ -126,6 +130,7 @@ class VrSceneRenderer(
             cachedKeyboardMesh = CurvedPanelMesh(width = 1.42f, height = 0.55f, curvature = curvature * 0.4f)
             // Wide curved canvas for Center Radial Wheel + Left D-Pad Wing + Right ABXY Wing
             cachedRadialMesh = CurvedPanelMesh(width = 1.96f, height = 0.98f, curvature = curvature * 0.35f)
+            cachedToastBannerMesh = CurvedPanelMesh(width = 1.26f, height = 0.165f, curvature = curvature * 0.40f)
         }
 
         if (cardboard.getHeadPose(headPos, headQuat)) {
@@ -327,6 +332,35 @@ class VrSceneRenderer(
                 viewMat = viewMat,
                 projMat = projMat,
                 isFocused = true,
+                showCursor = false,
+                isPaused = false,
+                isOpaque = false,
+                texRot = 0,
+                accentRgb = accentRgb
+            )
+        }
+
+        // 3B. Floating 3D VR Toast Banner (just above Bottom Hint Bar)
+        if (panelManager.toastBannerAlpha > 0.01f && panelManager.toastBannerPanel.glTextureId != 0) {
+            Matrix.setIdentityM(modelMat, 0)
+            Matrix.translateM(
+                modelMat,
+                0,
+                0f,
+                currentHudBottomY + 0.165f * baseScale,
+                -(baseDist * 0.85f)
+            )
+            Matrix.rotateM(modelMat, 0, -6f, 1f, 0f, 0f)
+            Matrix.scaleM(modelMat, 0, baseScale, baseScale, baseScale)
+            val m = cachedToastBannerMesh!!
+            drawSinglePanelMesh(
+                panel = panelManager.toastBannerPanel,
+                mesh = m,
+                physWidth = m.width,
+                physHeight = m.height,
+                viewMat = viewMat,
+                projMat = projMat,
+                isFocused = false,
                 showCursor = false,
                 isPaused = false,
                 isOpaque = false,

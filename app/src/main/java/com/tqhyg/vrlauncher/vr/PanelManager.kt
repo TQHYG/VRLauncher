@@ -52,6 +52,7 @@ class PanelManager(
     val bottomHintBarPanel = VrPanel("hud_bottom_hint", PanelType.BOTTOM_HINT_BAR, "操作提示", 1280, 92)
     val softKeyboardPanel = VrPanel("hud_soft_keyboard", PanelType.SOFT_KEYBOARD, "软键盘", 1280, 500)
     val radialWheelPanel = VrPanel("hud_radial_wheel", PanelType.RADIAL_WHEEL, "快捷轮盘", 1680, 840)
+    val toastBannerPanel = VrPanel("hud_toast_banner", PanelType.TOAST_BANNER, "Toast浮条", 1120, 148)
 
     /** All recent/running 3rd-party app panels (includes active, paused, and self-exited Recents cards). */
     val thirdPartyPanels = CopyOnWriteArrayList<VrPanel>()
@@ -98,6 +99,28 @@ class PanelManager(
 
     @Volatile
     var hudToast: String? = null
+        private set
+
+    data class VrToastItem(
+        val appLabel: String?,
+        val text: String,
+        val durationMs: Long,
+        val isCustomFallback: Boolean
+    )
+
+    private val toastQueue = ArrayDeque<VrToastItem>()
+    private val toastLock = Any()
+    @Volatile
+    private var activeToastItem: VrToastItem? = null
+    @Volatile
+    private var activeToastExpireMs: Long = 0L
+    @Volatile
+    private var lastQueuedToastKey: String = ""
+    @Volatile
+    private var lastQueuedToastMs: Long = 0L
+
+    @Volatile
+    var toastBannerAlpha: Float = 0f
         private set
 
     @Volatile
@@ -528,7 +551,7 @@ class PanelManager(
     fun processGlInitializations() {
         listOf(
             appListPanel, appSwitcherPanel, settingsPanel, controlCenterPanel,
-            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel, radialWheelPanel
+            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel, radialWheelPanel, toastBannerPanel
         ).forEach {
             it.initGlSurfaceOnRenderThread()
         }
@@ -778,6 +801,16 @@ class PanelManager(
                 onDismissKeyboard = { setSoftKeyboardVisible(false) }
             )
         }
+        if (toastBannerPanel.needsCanvasRedraw) {
+            val item = activeToastItem
+            builtinRenderer.renderToastBanner(
+                panel = toastBannerPanel,
+                appLabel = item?.appLabel,
+                text = item?.text.orEmpty(),
+                isCustomFallback = item?.isCustomFallback == true,
+                alpha = toastBannerAlpha
+            )
+        }
         if (showRadialWheel && radialWheelPanel.needsCanvasRedraw) {
             builtinRenderer.renderRadialWheel(
                 panel = radialWheelPanel,
@@ -912,6 +945,50 @@ class PanelManager(
             }
             panel.currentLandscapeFactor += (panel.targetLandscapeFactor - panel.currentLandscapeFactor) * rotAlpha
         }
+        stepToastBannerAnimation(dtSec)
+    }
+
+    private fun stepToastBannerAnimation(dtSec: Float) {
+        val now = System.currentTimeMillis()
+        var current = activeToastItem
+        if (current != null && now >= activeToastExpireMs) {
+            synchronized(toastLock) {
+                if (toastQueue.isNotEmpty()) {
+                    val next = toastQueue.removeFirst()
+                    activeToastItem = next
+                    activeToastExpireMs = now + next.durationMs
+                    current = next
+                    toastBannerPanel.needsCanvasRedraw = true
+                } else {
+                    // Wait until faded out to clear activeToastItem
+                }
+            }
+        } else if (current == null) {
+            synchronized(toastLock) {
+                if (toastQueue.isNotEmpty()) {
+                    val next = toastQueue.removeFirst()
+                    activeToastItem = next
+                    activeToastExpireMs = now + next.durationMs
+                    current = next
+                    toastBannerPanel.needsCanvasRedraw = true
+                }
+            }
+        }
+
+        val shouldShow = current != null && now < activeToastExpireMs
+        val targetAlpha = if (shouldShow) 1f else 0f
+        val prevAlpha = toastBannerAlpha
+        val speed = if (shouldShow) 12f else 7.5f
+        toastBannerAlpha += (targetAlpha - toastBannerAlpha) * (dtSec * speed).coerceIn(0.05f, 1f)
+        if (kotlin.math.abs(toastBannerAlpha - targetAlpha) < 0.015f) {
+            toastBannerAlpha = targetAlpha
+        }
+        if (toastBannerAlpha == 0f && !shouldShow && activeToastItem != null) {
+            activeToastItem = null
+            toastBannerPanel.needsCanvasRedraw = true
+        } else if (kotlin.math.abs(toastBannerAlpha - prevAlpha) > 0.008f) {
+            toastBannerPanel.needsCanvasRedraw = true
+        }
     }
 
     fun markAllBuiltinDirty() {
@@ -923,11 +1000,18 @@ class PanelManager(
         bottomHintBarPanel.needsCanvasRedraw = true
         softKeyboardPanel.needsCanvasRedraw = true
         radialWheelPanel.needsCanvasRedraw = true
+        toastBannerPanel.needsCanvasRedraw = true
     }
 
     fun showToast(message: String) {
         hudToast = message
         appListPanel.needsCanvasRedraw = true
+        enqueueToastInternal(
+            appLabel = null,
+            text = message,
+            durationMs = 2600L,
+            isCustomFallback = false
+        )
         mainHandler.postDelayed({
             if (hudToast == message) {
                 hudToast = null
@@ -936,12 +1020,76 @@ class PanelManager(
         }, 3500L)
     }
 
+    fun enqueueExternalToast(
+        packageName: String,
+        text: String,
+        duration: Int,
+        isCustomFallback: Boolean
+    ) {
+        val label = resolveAppLabel(packageName)
+        val displayText = if (text.isNotBlank()) {
+            text
+        } else if (isCustomFallback) {
+            "有一条自定义样式提示"
+        } else {
+            return
+        }
+        val durationMs = if (duration == 1) 3800L else 2400L
+        enqueueToastInternal(
+            appLabel = label,
+            text = displayText,
+            durationMs = durationMs,
+            isCustomFallback = isCustomFallback
+        )
+    }
+
+    private fun enqueueToastInternal(
+        appLabel: String?,
+        text: String,
+        durationMs: Long,
+        isCustomFallback: Boolean
+    ) {
+        val now = System.currentTimeMillis()
+        val key = "${appLabel.orEmpty()}|$text"
+        synchronized(toastLock) {
+            if (key == lastQueuedToastKey && now - lastQueuedToastMs < 1500L) {
+                // Extend current display slightly instead of spamming duplicates
+                if (activeToastItem?.text == text && activeToastItem?.appLabel == appLabel) {
+                    activeToastExpireMs = (now + durationMs).coerceAtLeast(activeToastExpireMs)
+                }
+                return
+            }
+            lastQueuedToastKey = key
+            lastQueuedToastMs = now
+
+            val item = VrToastItem(appLabel, text, durationMs, isCustomFallback)
+            if (activeToastItem == null || now >= activeToastExpireMs) {
+                activeToastItem = item
+                activeToastExpireMs = now + durationMs
+                toastBannerPanel.needsCanvasRedraw = true
+            } else {
+                if (toastQueue.size >= 6) toastQueue.removeFirst()
+                toastQueue.addLast(item)
+            }
+        }
+    }
+
+    private fun resolveAppLabel(packageName: String): String {
+        if (packageName.isBlank()) return "应用提示"
+        installedApps.firstOrNull { it.packageName == packageName }?.let { return it.label }
+        return runCatching {
+            val pm = context.packageManager
+            val ai = pm.getApplicationInfo(packageName, 0)
+            pm.getApplicationLabel(ai).toString()
+        }.getOrElse { packageName.substringAfterLast('.') }
+    }
+
     fun releaseAllOnExit() {
         runCatching { privilegeManager.service?.stopGamepadGrab() }
         privilegeManager.disconnect(releaseDisplaysKeepApps = true)
         listOf(
             appListPanel, appSwitcherPanel, settingsPanel, controlCenterPanel,
-            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel, radialWheelPanel
+            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel, radialWheelPanel, toastBannerPanel
         ).forEach {
             it.releaseGlSurface()
         }

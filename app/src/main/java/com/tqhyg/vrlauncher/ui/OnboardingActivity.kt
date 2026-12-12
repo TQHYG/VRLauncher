@@ -15,6 +15,7 @@ import com.tqhyg.vrlauncher.data.VrPreferences
 import com.tqhyg.vrlauncher.notification.VrNotificationListener
 import com.tqhyg.vrlauncher.privileged.PrivilegeManager
 import com.tqhyg.vrlauncher.privileged.PrivilegeStatus
+import com.tqhyg.vrlauncher.xposed.VrToastContract
 import com.tqhyg.vrlauncher.ui.Md2Ui.dp
 import com.tqhyg.vrlauncher.ui.Md2Ui.makeBodyText
 import com.tqhyg.vrlauncher.ui.Md2Ui.makeCard
@@ -33,6 +34,7 @@ class OnboardingActivity : AppCompatActivity() {
     private lateinit var tvPrivStatus: TextView
     private lateinit var tvNotifStatus: TextView
     private lateinit var tvCameraStatus: TextView
+    private lateinit var tvXposedStatus: TextView
 
     private val shizukuPermissionListener =
         Shizuku.OnRequestPermissionResultListener { _, grantResult ->
@@ -117,8 +119,15 @@ class OnboardingActivity : AppCompatActivity() {
         })
         content.addView(camCard)
 
-        // 4. Quick actions
-        content.addView(makeSectionTitle("4. 配置与启动"))
+        // 4. LSPosed Toast Hook (optional)
+        content.addView(makeSectionTitle("4. Toast 转发模块（可选，LSPosed）"))
+        val (xpCard, xpBox) = makeCard()
+        tvXposedStatus = makeBodyText("检测中...", secondary = true)
+        xpBox.addView(tvXposedStatus)
+        content.addView(xpCard)
+
+        // 5. Quick actions
+        content.addView(makeSectionTitle("5. 配置与启动"))
         val (actCard, actBox) = makeCard()
         actBox.addView(makeOutlinedButton("手柄按键校准与测试") {
             startActivity(Intent(this, GamepadConfigActivity::class.java))
@@ -163,5 +172,16 @@ class OnboardingActivity : AppCompatActivity() {
             PackageManager.PERMISSION_GRANTED
         tvCameraStatus.text = if (camGranted) "已授权" else "未授权（使用默认 Cardboard 参数）"
         tvCameraStatus.setTextColor(if (camGranted) Md2Ui.SUCCESS else Md2Ui.TEXT_SECONDARY)
+
+        val hookTs = runCatching {
+            Settings.Global.getLong(contentResolver, VrToastContract.SETTINGS_KEY_HOOK_ACTIVE_TS, 0L)
+        }.getOrDefault(0L)
+        if (hookTs > 0L) {
+            tvXposedStatus.text = "已激活（系统框架 Toast 拦截就绪，仅在 VR 运行时生效）"
+            tvXposedStatus.setTextColor(Md2Ui.SUCCESS)
+        } else {
+            tvXposedStatus.text = "未激活（如需在 VR 中转发应用 Toast，请在 LSPosed 中启用本模块并仅勾选「系统框架」）"
+            tvXposedStatus.setTextColor(Md2Ui.TEXT_SECONDARY)
+        }
     }
 }

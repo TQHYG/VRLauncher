@@ -108,5 +108,19 @@
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
+        <!-- LSPosed / Xposed Module Metadata (Scope: System Framework / android only) -->
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="VRLauncher 3D 浮条 Toast 拦截转发（仅需勾选系统框架，未运行 VR 时自动放行）" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="82" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposedscope" />
+
     </application>
 </manifest>

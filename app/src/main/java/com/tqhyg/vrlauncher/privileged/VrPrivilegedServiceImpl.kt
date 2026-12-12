@@ -11,6 +11,8 @@ import android.hardware.display.VirtualDisplay
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
+import com.tqhyg.vrlauncher.xposed.VrToastContract
 import android.util.Log
 import android.view.InputDevice
 import android.view.InputEvent
@@ -358,7 +360,27 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
         return ok
     }
 
+    override fun setVrToastLeaseUntil(epochMs: Long): Boolean {
+        val safeVal = epochMs.coerceAtLeast(0L)
+        return runCatching {
+            val ctx = resolveContext()
+            if (ctx != null && Settings.Global.putLong(
+                    ctx.contentResolver,
+                    VrToastContract.SETTINGS_KEY_ACTIVE_UNTIL,
+                    safeVal
+                )
+            ) {
+                true
+            } else {
+                execShell("settings put global ${VrToastContract.SETTINGS_KEY_ACTIVE_UNTIL} $safeVal")
+            }
+        }.getOrElse {
+            execShell("settings put global ${VrToastContract.SETTINGS_KEY_ACTIVE_UNTIL} $safeVal")
+        }
+    }
+
     override fun destroy() {
+        runCatching { setVrToastLeaseUntil(0L) }
         evdevGrabber.stop()
         releaseAllVirtualDisplaysKeepApps()
     }
