@@ -197,7 +197,7 @@ class BuiltinPanelRenderer(
         val regions = mutableListOf<ClickableRegion>()
         try {
             clearTranslucent(canvas, panel.widthPx, panel.heightPx, theme.panelBg)
-            val accent = theme.accentColor
+            val accent = theme.accentColorColor
             val filterTag = activeLetterFilter?.let { "筛选: $it" } ?: "全部 (${allApps.size})"
             val privTag = when (privilegeStatus) {
                 PrivilegeStatus.CONNECTED_ROOT -> "ROOT"
@@ -270,7 +270,7 @@ class BuiltinPanelRenderer(
                     if (rect.bottom < 100f || rect.top > panel.heightPx) return@forEachIndexed
 
                     val isSel = idx == selected
-                    fillPaint.color = if (isSel) theme.accentSoftBg else theme.cardBg
+                    fillPaint.color = if (isSel) theme.accentColorSoftBg else theme.cardBg
                     canvas.drawRoundRect(rect, 20f, 20f, fillPaint)
                     strokePaint.color = if (isSel) accent else theme.dividerColor
                     strokePaint.strokeWidth = if (isSel) 4.5f else 2f
@@ -356,8 +356,8 @@ class BuiltinPanelRenderer(
             })
             val isSel = idx == selected
             val fill = when {
-                isSel -> theme.accentColor
-                isCurrentFilter -> theme.accentSoftBg
+                isSel -> theme.accentColorColor
+                isCurrentFilter -> theme.accentColorSoftBg
                 else -> theme.cardBg
             }
             drawStyledButton(canvas, rect, letter, isSel, fill, isSel)
@@ -378,7 +378,7 @@ class BuiltinPanelRenderer(
         val box = RectF(132f, 118f, panel.widthPx - 132f, panel.heightPx - 56f)
         fillPaint.color = theme.cardBg
         canvas.drawRoundRect(box, 26f, 26f, fillPaint)
-        strokePaint.color = theme.accentColor
+        strokePaint.color = theme.accentColorColor
         strokePaint.strokeWidth = 4f
         canvas.drawRoundRect(box, 26f, 26f, strokePaint)
 
@@ -439,8 +439,8 @@ class BuiltinPanelRenderer(
             val isSel = idx == selected
             val isPrimary = idx == 5
             val fill = when {
-                isPrimary -> theme.accentColor
-                isSel -> theme.accentSoftBg
+                isPrimary -> theme.accentColorColor
+                isSel -> theme.accentColorSoftBg
                 else -> Color.argb(235, 236, 240, 248)
             }
             drawStyledButton(canvas, rect, label, isSel, fill, isPrimary)
@@ -504,12 +504,12 @@ class BuiltinPanelRenderer(
                     val isSel = idx == selected
                     fillPaint.color = if (appPanel.isParked) theme.cardPausedBg else theme.cardBg
                     canvas.drawRoundRect(rect, 22f, 22f, fillPaint)
-                    strokePaint.color = if (isSel) theme.accentColor else theme.dividerColor
+                    strokePaint.color = if (isSel) theme.accentColorColor else theme.dividerColor
                     strokePaint.strokeWidth = if (isSel) 5f else 2f
                     canvas.drawRoundRect(rect, 22f, 22f, strokePaint)
 
                     val thumbBox = RectF(rect.left + 16f, rect.top + 16f, rect.right - 16f, rect.bottom - 76f)
-                    fillPaint.color = if (appPanel.isParked) Color.parseColor("#CBD5E1") else theme.accentSoftBg
+                    fillPaint.color = if (appPanel.isParked) Color.parseColor("#CBD5E1") else theme.accentColorSoftBg
                     canvas.drawRoundRect(thumbBox, 14f, 14f, fillPaint)
 
                     val aspect = appPanel.aspectRatio
@@ -532,7 +532,7 @@ class BuiltinPanelRenderer(
                     )
                     fillPaint.color = if (appPanel.isParked) Color.parseColor("#94A3B8") else Color.WHITE
                     canvas.drawRoundRect(mockRect, 10f, 10f, fillPaint)
-                    strokePaint.color = if (appPanel.isParked) Color.parseColor("#64748B") else theme.accentColor
+                    strokePaint.color = if (appPanel.isParked) Color.parseColor("#64748B") else theme.accentColorColor
                     strokePaint.strokeWidth = 2.5f
                     canvas.drawRoundRect(mockRect, 10f, 10f, strokePaint)
 
@@ -555,7 +555,7 @@ class BuiltinPanelRenderer(
                     }
                     val badgeW = if (appPanel.isSelfExited) 172f else 136f
                     val badgeRect = RectF(thumbBox.left + 8f, thumbBox.top + 8f, thumbBox.left + badgeW, thumbBox.top + 36f)
-                    fillPaint.color = if (appPanel.isSelfExited || appPanel.isParked) Color.parseColor("#64748B") else theme.accentColor
+                    fillPaint.color = if (appPanel.isSelfExited || appPanel.isParked) Color.parseColor("#64748B") else theme.accentColorColor
                     canvas.drawRoundRect(badgeRect, 10f, 10f, fillPaint)
                     smallPaint.color = Color.WHITE
                     canvas.drawText(badgeText, badgeRect.left + 10f, badgeRect.top + 25f, smallPaint)
@@ -647,7 +647,7 @@ class BuiltinPanelRenderer(
                 ),
                 SettingRow(
                     "主题强调色",
-                    theme.accentLabel,
+                    theme.accentColorLabel,
                     {
                         if (prefs.useDynamicColor) {
                             prefs.useDynamicColor = false
@@ -724,7 +724,7 @@ class BuiltinPanelRenderer(
                 labelPaint.color = theme.textPrimary
                 canvas.drawText(row.title, rect.left + 22f, rect.centerY() + 8f, labelPaint)
 
-                subtitlePaint.color = theme.accentColor
+                subtitlePaint.color = theme.accentColorColor
                 val valW = subtitlePaint.measureText(row.value)
                 canvas.drawText(row.value, rect.right - 220f - valW, rect.centerY() + 8f, subtitlePaint)
 
@@ -736,7 +736,7 @@ class BuiltinPanelRenderer(
                 val btnInc = RectF(rect.right - 102f, rect.top + 10f, rect.right - 20f, rect.bottom - 10f)
                 val incIdx = regions.size
                 regions.add(ClickableRegion("inc_${row.title}", btnInc, 1, rowIdx, null, row.onInc))
-                drawStyledButton(canvas, btnInc, "+", incIdx == selected, theme.accentColor, true)
+                drawStyledButton(canvas, btnInc, "+", incIdx == selected, theme.accentColorColor, true)
 
                 y += rowH + 10f
             }
@@ -744,7 +744,7 @@ class BuiltinPanelRenderer(
             val qrRect = RectF(36f, y + 6f, panel.widthPx - 36f, y + 72f)
             val qrIdx = regions.size
             regions.add(ClickableRegion("scan_cardboard_qr", qrRect, 0, rows.size, null, onScanCardboardQr))
-            drawStyledButton(canvas, qrRect, "扫描 Google Cardboard 眼镜参数二维码", qrIdx == selected, theme.accentColor, true)
+            drawStyledButton(canvas, qrRect, "扫描 Google Cardboard 眼镜参数二维码", qrIdx == selected, theme.accentColorColor, true)
             canvas.restore()
 
             drawFooter(canvas, panel.widthPx, panel.heightPx, "长按桌面应用图标也可在普通 2D 屏幕进入此设置页")
@@ -821,13 +821,13 @@ class BuiltinPanelRenderer(
                         onDismissNotification(n.key)
                     })
 
-                    fillPaint.color = if (regIdx == selected) theme.accentSoftBg else theme.cardBg
+                    fillPaint.color = if (regIdx == selected) theme.accentColorSoftBg else theme.cardBg
                     canvas.drawRoundRect(rect, 18f, 18f, fillPaint)
-                    strokePaint.color = if (regIdx == selected) theme.accentColor else theme.dividerColor
+                    strokePaint.color = if (regIdx == selected) theme.accentColorColor else theme.dividerColor
                     strokePaint.strokeWidth = if (regIdx == selected) 4f else 1.5f
                     canvas.drawRoundRect(rect, 18f, 18f, strokePaint)
 
-                    fillPaint.color = theme.accentColor
+                    fillPaint.color = theme.accentColorColor
                     canvas.drawCircle(rect.left + 24f, rect.centerY(), 7.5f, fillPaint)
 
                     labelPaint.color = theme.textPrimary
@@ -852,18 +852,18 @@ class BuiltinPanelRenderer(
                 onVolumeStep(10)
             })
             val sliderSel = sliderIdx == selected
-            fillPaint.color = if (sliderSel) theme.accentSoftBg else theme.cardBg
+            fillPaint.color = if (sliderSel) theme.accentColorSoftBg else theme.cardBg
             canvas.drawRoundRect(sliderCard, 22f, 22f, fillPaint)
-            strokePaint.color = if (sliderSel) theme.accentColor else theme.dividerColor
+            strokePaint.color = if (sliderSel) theme.accentColorColor else theme.dividerColor
             strokePaint.strokeWidth = if (sliderSel) 4.5f else 1.8f
             canvas.drawRoundRect(sliderCard, 22f, 22f, strokePaint)
 
-            drawVolumeIcon(canvas, sliderCard.left + 32f, sliderCard.top + 36f, 14f, theme.accentColor, volumePct > 50)
+            drawVolumeIcon(canvas, sliderCard.left + 32f, sliderCard.top + 36f, 14f, theme.accentColorColor, volumePct > 50)
             labelPaint.color = theme.textPrimary
             canvas.drawText("媒体音量", sliderCard.left + 58f, sliderCard.top + 44f, labelPaint)
 
             val pctLabel = "$volumePct%"
-            labelPaint.color = theme.accentColor
+            labelPaint.color = theme.accentColorColor
             canvas.drawText(pctLabel, sliderCard.right - labelPaint.measureText(pctLabel) - 24f, sliderCard.top + 44f, labelPaint)
 
             // Slider track & thumb
@@ -876,18 +876,18 @@ class BuiltinPanelRenderer(
 
             fillPaint.color = Color.argb(180, 203, 213, 225)
             canvas.drawRoundRect(RectF(trackLeft, trackY - trackH / 2f, trackRight, trackY + trackH / 2f), 7f, 7f, fillPaint)
-            fillPaint.color = theme.accentColor
+            fillPaint.color = theme.accentColorColor
             canvas.drawRoundRect(RectF(trackLeft, trackY - trackH / 2f, fillRight.coerceAtLeast(trackLeft + 14f), trackY + trackH / 2f), 7f, 7f, fillPaint)
 
             // Thumb circle
             fillPaint.color = Color.WHITE
             canvas.drawCircle(fillRight, trackY, 15f, fillPaint)
-            strokePaint.color = theme.accentColor
+            strokePaint.color = theme.accentColorColor
             strokePaint.strokeWidth = 4f
             canvas.drawCircle(fillRight, trackY, 15f, strokePaint)
 
             if (sliderSel) {
-                smallPaint.color = theme.accentColor
+                smallPaint.color = theme.accentColorColor
                 val hint = "◀ ▶ 滑动调节"
                 canvas.drawText(hint, sliderCard.centerX() - smallPaint.measureText(hint) / 2f, sliderCard.top + 42f, smallPaint)
             }
@@ -922,19 +922,19 @@ class BuiltinPanelRenderer(
                 val light = tile.active || tile.danger
                 fillPaint.color = when {
                     tile.danger -> theme.dangerColor
-                    tile.active -> theme.accentColor
+                    tile.active -> theme.accentColorColor
                     else -> theme.cardBg
                 }
                 canvas.drawRoundRect(rect, 24f, 24f, fillPaint)
-                strokePaint.color = if (isSel) (if (light) Color.WHITE else theme.accentColor) else theme.dividerColor
+                strokePaint.color = if (isSel) (if (light) Color.WHITE else theme.accentColorColor) else theme.dividerColor
                 strokePaint.strokeWidth = if (isSel) 5f else 1.8f
                 canvas.drawRoundRect(rect, 24f, 24f, strokePaint)
 
                 val iconCx = rect.left + 44f
                 val iconCy = rect.top + 48f
-                fillPaint.color = if (light) Color.argb(55, 255, 255, 255) else theme.accentSoftBg
+                fillPaint.color = if (light) Color.argb(55, 255, 255, 255) else theme.accentColorSoftBg
                 canvas.drawCircle(iconCx, iconCy, 26f, fillPaint)
-                val iconCol = if (light) Color.WHITE else theme.accentColor
+                val iconCol = if (light) Color.WHITE else theme.accentColorColor
                 when (tile.iconKind) {
                     "wifi" -> drawWifiIcon(canvas, iconCx, iconCy + 6f, 15f, iconCol, true)
                     "bt" -> drawBluetoothIcon(canvas, iconCx, iconCy, 14f, iconCol)
@@ -977,7 +977,7 @@ class BuiltinPanelRenderer(
             val rect = RectF(8f, 8f, panel.widthPx - 8f, panel.heightPx - 8f)
             fillPaint.color = theme.hudBarBg
             canvas.drawRoundRect(rect, 46f, 46f, fillPaint)
-            strokePaint.color = theme.accentColor
+            strokePaint.color = theme.accentColorColor
             strokePaint.strokeWidth = 3f
             canvas.drawRoundRect(rect, 46f, 46f, strokePaint)
 
@@ -989,16 +989,16 @@ class BuiltinPanelRenderer(
             titlePaint.textSize = 38f
 
             val appPill = RectF(172f, cy - 22f, 304f, cy + 22f)
-            fillPaint.color = theme.accentSoftBg
+            fillPaint.color = theme.accentColorSoftBg
             canvas.drawRoundRect(appPill, 22f, 22f, fillPaint)
-            drawWindowStackIcon(canvas, appPill.left + 26f, cy, 12f, theme.accentColor)
-            labelPaint.color = theme.accentColor
+            drawWindowStackIcon(canvas, appPill.left + 26f, cy, 12f, theme.accentColorColor)
+            labelPaint.color = theme.accentColorColor
             canvas.drawText("$activeApps/$maxApps", appPill.left + 50f, cy + 8f, labelPaint)
 
             val padPill = RectF(rect.centerX() - 108f, cy - 22f, rect.centerX() + 108f, cy + 22f)
-            fillPaint.color = if (gamepadGrabbed) theme.accentSoftBg else Color.argb(200, 226, 232, 240)
+            fillPaint.color = if (gamepadGrabbed) theme.accentColorSoftBg else Color.argb(200, 226, 232, 240)
             canvas.drawRoundRect(padPill, 22f, 22f, fillPaint)
-            val padColor = if (gamepadGrabbed) theme.accentColor else theme.textSecondary
+            val padColor = if (gamepadGrabbed) theme.accentColorColor else theme.textSecondary
             drawGamepadIcon(canvas, padPill.left + 32f, cy, 15f, padColor)
             fillPaint.color = if (gamepadGrabbed) Color.parseColor("#22C55E") else Color.parseColor("#F59E0B")
             canvas.drawCircle(padPill.left + 64f, cy, 6f, fillPaint)
@@ -1013,7 +1013,7 @@ class BuiltinPanelRenderer(
             canvas.drawText(pctText, cursorRight - pctW, cy + 8f, labelPaint)
             cursorRight -= pctW + 14f
 
-            drawBatteryIcon(canvas, cursorRight - 36f, cy, batteryPct, theme.textPrimary, theme.accentColor)
+            drawBatteryIcon(canvas, cursorRight - 36f, cy, batteryPct, theme.textPrimary, theme.accentColorColor)
             cursorRight -= 66f
 
             drawBluetoothIcon(
@@ -1021,7 +1021,7 @@ class BuiltinPanelRenderer(
                 cursorRight,
                 cy,
                 15f,
-                if (btOn) theme.accentColor else Color.argb(95, 100, 116, 139)
+                if (btOn) theme.accentColorColor else Color.argb(95, 100, 116, 139)
             )
             cursorRight -= 48f
 
@@ -1030,14 +1030,14 @@ class BuiltinPanelRenderer(
                 cursorRight,
                 cy + 8f,
                 18f,
-                if (wifiOn) theme.accentColor else Color.argb(95, 100, 116, 139),
+                if (wifiOn) theme.accentColorColor else Color.argb(95, 100, 116, 139),
                 wifiOn
             )
             cursorRight -= 54f
 
             if (vpnOn) {
                 val vpnPill = RectF(cursorRight - 72f, cy - 18f, cursorRight + 10f, cy + 18f)
-                fillPaint.color = theme.accentColor
+                fillPaint.color = theme.accentColorColor
                 canvas.drawRoundRect(vpnPill, 18f, 18f, fillPaint)
                 drawVpnKeyIcon(canvas, vpnPill.left + 20f, cy, 9f, Color.WHITE)
                 badgeTextPaint.color = Color.WHITE
@@ -1121,8 +1121,8 @@ class BuiltinPanelRenderer(
             val tagGap = if (tagText != null) 18f else 0f
 
             val maxBodyWidth = (panel.widthPx - 96f - tagW - tagGap).coerceAtLeast(320f)
-            val lines = wrapTextLines(text, bodyPaint, maxBodyWidth, maxLines = 2)
-            val textW = lines.maxOfOrNull { bodyPaint.measureText(it) } ?: 0f
+            val lines = wrapTextLines(text, labelPaint, maxBodyWidth, maxLines = 2)
+            val textW = lines.maxOfOrNull { labelPaint.measureText(it) } ?: 0f
 
             val pillW = (padX * 2f + tagW + tagGap + textW).coerceIn(320f, panel.widthPx - 24f)
             val pillH = if (lines.size > 1) 118f else 88f
@@ -1140,7 +1140,7 @@ class BuiltinPanelRenderer(
             canvas.drawRoundRect(rect, pillH * 0.48f, pillH * 0.48f, fillPaint)
 
             // Accent / amber border
-            val borderBase = if (isCustomFallback) 0xFFFFB74D.toInt() else theme.accent
+            val borderBase = if (isCustomFallback) 0xFFFFB74D.toInt() else theme.accentColor
             strokePaint.color = Color.argb(
                 (aInt * 0.85f).toInt().coerceIn(0, 255),
                 Color.red(borderBase),
@@ -1172,17 +1172,17 @@ class BuiltinPanelRenderer(
             }
 
             // Toast body text (1 or 2 centered lines)
-            bodyPaint.color = Color.argb(
+            labelPaint.color = Color.argb(
                 aInt,
                 Color.red(theme.textPrimary),
                 Color.green(theme.textPrimary),
                 Color.blue(theme.textPrimary)
             )
             if (lines.size == 1) {
-                canvas.drawText(lines[0], curX, cy + 10f, bodyPaint)
+                canvas.drawText(lines[0], curX, cy + 10f, labelPaint)
             } else {
-                canvas.drawText(lines[0], curX, cy - 8f, bodyPaint)
-                canvas.drawText(lines[1], curX, cy + 28f, bodyPaint)
+                canvas.drawText(lines[0], curX, cy - 8f, labelPaint)
+                canvas.drawText(lines[1], curX, cy + 28f, labelPaint)
             }
         } finally {
             surface.unlockCanvasAndPost(canvas)
@@ -1198,7 +1198,8 @@ class BuiltinPanelRenderer(
         maxLines: Int
     ): List<String> {
         val cleaned = text.replace('
-', ' ').replace('', ' ').trim()
+', ' ').replace('
+', ' ').trim()
         if (cleaned.isEmpty()) return emptyList()
         if (paint.measureText(cleaned) <= maxWidth) return listOf(cleaned)
 
@@ -1241,11 +1242,11 @@ class BuiltinPanelRenderer(
             val leftCard = RectF(24f, cy - 210f, 384f, cy + 210f)
             fillPaint.color = Color.argb(232, 245, 248, 255)
             canvas.drawRoundRect(leftCard, 32f, 32f, fillPaint)
-            strokePaint.color = theme.accentColor
+            strokePaint.color = theme.accentColorColor
             strokePaint.strokeWidth = 3.5f
             canvas.drawRoundRect(leftCard, 32f, 32f, strokePaint)
 
-            labelPaint.color = theme.accentColor
+            labelPaint.color = theme.accentColorColor
             val leftTitle = "LT + 十字键"
             canvas.drawText(leftTitle, leftCard.centerX() - labelPaint.measureText(leftTitle) / 2f, leftCard.top + 48f, labelPaint)
 
@@ -1267,11 +1268,11 @@ class BuiltinPanelRenderer(
             val rightCard = RectF(panel.widthPx - 384f, cy - 210f, panel.widthPx - 24f, cy + 210f)
             fillPaint.color = Color.argb(232, 245, 248, 255)
             canvas.drawRoundRect(rightCard, 32f, 32f, fillPaint)
-            strokePaint.color = theme.accentColor
+            strokePaint.color = theme.accentColorColor
             strokePaint.strokeWidth = 3.5f
             canvas.drawRoundRect(rightCard, 32f, 32f, strokePaint)
 
-            labelPaint.color = theme.accentColor
+            labelPaint.color = theme.accentColorColor
             val rightTitle = "LT + ABXY"
             canvas.drawText(rightTitle, rightCard.centerX() - labelPaint.measureText(rightTitle) / 2f, rightCard.top + 48f, labelPaint)
 
@@ -1295,7 +1296,7 @@ class BuiltinPanelRenderer(
             // ----- CENTER: 8-SECTOR RADIAL WHEEL -----
             fillPaint.color = Color.argb(228, 245, 248, 255)
             canvas.drawCircle(cx, cy, outerR + 10f, fillPaint)
-            strokePaint.color = theme.accentColor
+            strokePaint.color = theme.accentColorColor
             strokePaint.strokeWidth = 4f
             canvas.drawCircle(cx, cy, outerR + 10f, strokePaint)
 
@@ -1322,7 +1323,7 @@ class BuiltinPanelRenderer(
                     arcTo(innerOval, startAngle + 43.5f, -42f, false)
                     close()
                 }
-                fillPaint.color = if (isSel) theme.accentColor else theme.cardBg
+                fillPaint.color = if (isSel) theme.accentColorColor else theme.cardBg
                 canvas.drawPath(wedgePath, fillPaint)
                 strokePaint.color = if (isSel) Color.WHITE else theme.dividerColor
                 strokePaint.strokeWidth = if (isSel) 4f else 2f
@@ -1333,7 +1334,7 @@ class BuiltinPanelRenderer(
                 val sx = cx + (midR * cos(midRad)).toFloat()
                 val sy = cy + (midR * sin(midRad)).toFloat()
                 val fg = if (isSel) Color.WHITE else theme.textPrimary
-                val iconCol = if (isSel) Color.WHITE else theme.accentColor
+                val iconCol = if (isSel) Color.WHITE else theme.accentColorColor
 
                 drawRadialIcon(canvas, sx, sy - 16f, iconKind, iconCol)
                 labelPaint.color = fg
@@ -1347,11 +1348,11 @@ class BuiltinPanelRenderer(
             // Clean Center Hub (only highlighted sector name + right-stick cue)
             fillPaint.color = Color.argb(248, 255, 255, 255)
             canvas.drawCircle(cx, cy, innerR - 8f, fillPaint)
-            strokePaint.color = theme.accentColor
+            strokePaint.color = theme.accentColorColor
             strokePaint.strokeWidth = 3.5f
             canvas.drawCircle(cx, cy, innerR - 8f, strokePaint)
 
-            titlePaint.color = theme.accentColor
+            titlePaint.color = theme.accentColorColor
             titlePaint.textSize = 28f
             val hubTitle = if (selectedIndex in sectors.indices) sectors[selectedIndex].second else "快捷轮盘"
             val tTrim = TextUtils.ellipsize(hubTitle, titlePaint, (innerR - 20f) * 2f, TextUtils.TruncateAt.END).toString()
@@ -1384,7 +1385,7 @@ class BuiltinPanelRenderer(
 
             fillPaint.color = theme.headerBg
             canvas.drawRect(0f, 0f, panel.widthPx.toFloat(), 58f, fillPaint)
-            labelPaint.color = theme.accentColor
+            labelPaint.color = theme.accentColorColor
             canvas.drawText("VR 软键盘 (模拟物理键盘直连系统输入法 · 数字1-5可选候选词)", 28f, 38f, labelPaint)
 
             data class VKey(val label: String, val keyCode: Int, val weight: Float = 1f, val special: String? = null)
@@ -1455,7 +1456,7 @@ class BuiltinPanelRenderer(
                     val isShiftActive = key.special == "SHIFT" && keyboardShiftOn
                     val fill = when {
                         isDismiss -> theme.dangerColor
-                        isSel || isShiftActive -> theme.accentColor
+                        isSel || isShiftActive -> theme.accentColorColor
                         else -> theme.cardBg
                     }
                     val displayLabel = if (key.label.length == 1 && key.label[0] in 'A'..'Z' && !keyboardShiftOn) {
@@ -1489,7 +1490,7 @@ class BuiltinPanelRenderer(
             "B" -> Color.parseColor("#EF4444")
             "X" -> Color.parseColor("#3B82F6")
             "Y" -> Color.parseColor("#EAB308")
-            "LT", "RT" -> theme.accentColor
+            "LT", "RT" -> theme.accentColorColor
             else -> Color.parseColor("#334155")
         }
         val rect = RectF(x, cy - h / 2f, x + w, cy + h / 2f)
@@ -1692,7 +1693,7 @@ class BuiltinPanelRenderer(
 
         titlePaint.color = theme.textPrimary
         canvas.drawText(title, 34f, 52f, titlePaint)
-        subtitlePaint.color = theme.accentColor
+        subtitlePaint.color = theme.accentColorColor
         canvas.drawText(subtitle, 34f, 88f, subtitlePaint)
     }
 
@@ -1714,7 +1715,7 @@ class BuiltinPanelRenderer(
     ) {
         fillPaint.color = fillColor
         canvas.drawRoundRect(rect, 14f, 14f, fillPaint)
-        strokePaint.color = if (focused) theme.accentColor else theme.dividerColor
+        strokePaint.color = if (focused) theme.accentColorColor else theme.dividerColor
         strokePaint.strokeWidth = if (focused) 4.5f else 1.5f
         canvas.drawRoundRect(rect, 14f, 14f, strokePaint)
 

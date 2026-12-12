@@ -61,6 +61,7 @@ class VrShizukuService : IVrPrivilegedService.Stub {
     override fun setBluetoothEnabled(enabled: Boolean): Boolean = impl.setBluetoothEnabled(enabled)
     override fun setBrightness(level0To255: Int): Boolean = impl.setBrightness(level0To255)
     override fun adjustMediaVolume(deltaSteps: Int): Boolean = impl.adjustMediaVolume(deltaSteps)
+    override fun setVrToastLeaseUntil(epochMs: Long): Boolean = impl.setVrToastLeaseUntil(epochMs)
 
     override fun destroy() {
         impl.destroy()
