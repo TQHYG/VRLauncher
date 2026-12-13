@@ -17,6 +17,7 @@ class VrRootService : RootService() {
     }
 
     override fun onUnbind(intent: Intent): Boolean {
+        impl?.stopGamepadGrab()
         impl?.releaseAllVirtualDisplaysKeepApps()
         return super.onUnbind(intent)
     }

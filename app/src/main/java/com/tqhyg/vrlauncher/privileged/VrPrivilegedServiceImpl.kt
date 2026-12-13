@@ -10,7 +10,9 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.hardware.display.VirtualDisplayConfig
 import android.os.Build
+import android.os.IBinder
 import android.os.Process
+import android.os.RemoteException
 import android.os.SystemClock
 import android.provider.Settings
 import com.tqhyg.vrlauncher.xposed.VrToastContract
@@ -34,6 +36,9 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
 
     private val virtualDisplays = ConcurrentHashMap<Int, VirtualDisplay>()
     private val evdevGrabber = EvdevGamepadGrabber()
+    private val gamepadBinderLock = Any()
+    private var gamepadCallbackBinder: IBinder? = null
+    private var gamepadDeathRecipient: IBinder.DeathRecipient? = null
 
     private var cachedInputManager: Any? = null
     private var cachedInjectMethod: Method? = null
@@ -353,8 +358,38 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
         return injectInputEventForDisplay(event, displayId)
     }
 
+    private fun unlinkGamepadDeathLocked() {
+        val binder = gamepadCallbackBinder
+        val recipient = gamepadDeathRecipient
+        if (binder != null && recipient != null) {
+            runCatching { binder.unlinkToDeath(recipient, 0) }
+        }
+        gamepadCallbackBinder = null
+        gamepadDeathRecipient = null
+    }
+
     override fun startGamepadGrab(callback: IGamepadCallback?): Boolean {
         if (callback == null) return false
+        val binder = callback.asBinder()
+        val recipient = IBinder.DeathRecipient {
+            Log.w(TAG, "Gamepad callback process died -> stopping evdevGrabber immediately")
+            synchronized(gamepadBinderLock) {
+                unlinkGamepadDeathLocked()
+            }
+            evdevGrabber.stop()
+        }
+        synchronized(gamepadBinderLock) {
+            unlinkGamepadDeathLocked()
+            try {
+                binder.linkToDeath(recipient, 0)
+                gamepadCallbackBinder = binder
+                gamepadDeathRecipient = recipient
+            } catch (e: RemoteException) {
+                Log.w(TAG, "Gamepad callback binder already dead: ${e.message}")
+                evdevGrabber.stop()
+                return false
+            }
+        }
         return evdevGrabber.start(callback)
     }
 
@@ -363,6 +398,9 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
     }
 
     override fun stopGamepadGrab() {
+        synchronized(gamepadBinderLock) {
+            unlinkGamepadDeathLocked()
+        }
         evdevGrabber.stop()
     }
 

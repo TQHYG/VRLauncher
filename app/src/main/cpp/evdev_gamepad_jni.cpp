@@ -16,6 +16,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 #define LOG_TAG "VREvdevGamepad"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -81,23 +82,32 @@ bool isGamepadDevice(int fd, std::string& outName) {
     return hasGamepadButtons && hasSticks;
 }
 
-int findAndOpenGamepad(std::string& outName, bool grabExclusive) {
+int findAndOpenGamepad(std::string& outName, bool grabExclusive, bool& outWritable) {
     DIR* dir = opendir("/dev/input");
     if (!dir) return -1;
 
     struct dirent* ent = nullptr;
     int openedFd = -1;
+    outWritable = false;
     while ((ent = readdir(dir)) != nullptr) {
         if (strncmp(ent->d_name, "event", 5) != 0) continue;
         std::string path = std::string("/dev/input/") + ent->d_name;
-        int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK);
+        // Open O_RDWR first so Force Feedback (EV_FF / rumble) ioctls & writes work
+        bool writable = true;
+        int fd = open(path.c_str(), O_RDWR | O_NONBLOCK);
+        if (fd < 0) {
+            writable = false;
+            fd = open(path.c_str(), O_RDONLY | O_NONBLOCK);
+        }
         if (fd < 0) continue;
 
         std::string devName;
         if (isGamepadDevice(fd, devName)) {
             if (!grabExclusive || ioctl(fd, EVIOCGRAB, 1) == 0) {
-                LOGI("Opened gamepad: %s (%s) exclusive=%d", devName.c_str(), path.c_str(), grabExclusive ? 1 : 0);
+                LOGI("Opened gamepad: %s (%s) exclusive=%d writable=%d",
+                     devName.c_str(), path.c_str(), grabExclusive ? 1 : 0, writable ? 1 : 0);
                 outName = devName;
+                outWritable = writable;
                 openedFd = fd;
                 break;
             } else {
@@ -112,14 +122,15 @@ int findAndOpenGamepad(std::string& outName, bool grabExclusive) {
 }
 
 int openUinputFd() {
-    int ufd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    // O_RDWR is required so pollLoop can read EV_UINPUT (UI_FF_UPLOAD/ERASE) & EV_FF rumble commands
+    int ufd = open("/dev/uinput", O_RDWR | O_NONBLOCK);
     if (ufd < 0) {
-        ufd = open("/dev/input/uinput", O_WRONLY | O_NONBLOCK);
+        ufd = open("/dev/input/uinput", O_RDWR | O_NONBLOCK);
     }
     return ufd;
 }
 
-int createFilteredUinputDevice(int physFd, const std::string& physName,
+int createFilteredUinputDevice(int physFd, bool physWritable, const std::string& physName,
                                const input_absinfo* absInfo, int customHomeCode) {
     int ufd = openUinputFd();
     if (ufd < 0) {
@@ -130,6 +141,7 @@ int createFilteredUinputDevice(int physFd, const std::string& physName,
     uint8_t evBits[(EV_MAX + 7) / 8] = {0};
     uint8_t keyBits[(KEY_MAX + 7) / 8] = {0};
     uint8_t absBits[(ABS_MAX + 7) / 8] = {0};
+    uint8_t ffBits[(FF_MAX + 7) / 8] = {0};
     ioctl(physFd, EVIOCGBIT(0, sizeof(evBits)), evBits);
     ioctl(physFd, EVIOCGBIT(EV_KEY, sizeof(keyBits)), keyBits);
     ioctl(physFd, EVIOCGBIT(EV_ABS, sizeof(absBits)), absBits);
@@ -172,6 +184,21 @@ int createFilteredUinputDevice(int physFd, const std::string& physName,
         }
     }
 
+    // Clone Force Feedback (rumble) capabilities if physical gamepad supports EV_FF and is writable
+    int physFfEffects = 0;
+    if (physWritable && testBit(evBits, EV_FF) &&
+        ioctl(physFd, EVIOCGBIT(EV_FF, sizeof(ffBits)), ffBits) >= 0 &&
+        ioctl(physFd, EVIOCGEFFECTS, &physFfEffects) >= 0 &&
+        physFfEffects > 0) {
+        ioctl(ufd, UI_SET_EVBIT, EV_FF);
+        for (int code = 0; code < FF_MAX; ++code) {
+            if (testBit(ffBits, code)) {
+                ioctl(ufd, UI_SET_FFBIT, code);
+            }
+        }
+        uidev.ff_effects_max = static_cast<uint32_t>(physFfEffects);
+    }
+
     if (write(ufd, &uidev, sizeof(uidev)) != static_cast<ssize_t>(sizeof(uidev))) {
         LOGW("Failed to write uinput_user_dev: %s", strerror(errno));
         close(ufd);
@@ -182,7 +209,8 @@ int createFilteredUinputDevice(int physFd, const std::string& physName,
         close(ufd);
         return -1;
     }
-    LOGI("Created filtered uinput proxy '%s' (Home/Guide blocked, homeCode=%d)", uidev.name, customHomeCode);
+    LOGI("Created filtered uinput proxy '%s' (Home blocked=%d, ff_effects=%d)",
+         uidev.name, customHomeCode, physFfEffects);
     return ufd;
 }
 
@@ -195,14 +223,81 @@ void destroyUinputDevice(int& ufd) {
     }
 }
 
-inline void writeUinputEvent(int ufd, uint16_t type, uint16_t code, int32_t value) {
-    if (ufd < 0) return;
+inline void writeEvent(int fd, uint16_t type, uint16_t code, int32_t value) {
+    if (fd < 0) return;
     struct input_event ev {};
     ev.type = type;
     ev.code = code;
     ev.value = value;
-    ssize_t ignored = write(ufd, &ev, sizeof(ev));
+    ssize_t ignored = write(fd, &ev, sizeof(ev));
     (void)ignored;
+}
+
+void clearPhysicalFfEffects(int physFd, std::unordered_map<int, int>& ffIdMap) {
+    if (physFd >= 0) {
+        for (const auto& kv : ffIdMap) {
+            int physEffectId = kv.second;
+            // Stop playback first so rumble never gets stuck on exit
+            writeEvent(physFd, EV_FF, static_cast<uint16_t>(physEffectId), 0);
+            ioctl(physFd, EVIOCRMFF, physEffectId);
+        }
+    }
+    ffIdMap.clear();
+}
+
+void handleUinputFeedbackEvents(int uinputFd, int physFd, std::unordered_map<int, int>& ffIdMap) {
+    if (uinputFd < 0 || physFd < 0) return;
+    struct input_event uev {};
+    while (read(uinputFd, &uev, sizeof(uev)) == static_cast<ssize_t>(sizeof(uev))) {
+        if (uev.type == EV_UINPUT) {
+            if (uev.code == UI_FF_UPLOAD) {
+                struct uinput_ff_upload upload {};
+                upload.request_id = static_cast<uint32_t>(uev.value);
+                if (ioctl(uinputFd, UI_BEGIN_FF_UPLOAD, &upload) == 0) {
+                    int virtId = upload.effect.id;
+                    struct ff_effect physEff = upload.effect;
+                    auto it = ffIdMap.find(virtId);
+                    physEff.id = (it != ffIdMap.end()) ? it->second : -1;
+                    if (ioctl(physFd, EVIOCSFF, &physEff) == 0) {
+                        ffIdMap[virtId] = physEff.id;
+                        upload.retval = 0;
+                    } else {
+                        upload.retval = -errno;
+                        LOGW("EVIOCSFF upload failed (virtId=%d): %s", virtId, strerror(errno));
+                    }
+                    ioctl(uinputFd, UI_END_FF_UPLOAD, &upload);
+                }
+            } else if (uev.code == UI_FF_ERASE) {
+                struct uinput_ff_erase erase {};
+                erase.request_id = static_cast<uint32_t>(uev.value);
+                if (ioctl(uinputFd, UI_BEGIN_FF_ERASE, &erase) == 0) {
+                    int virtId = static_cast<int>(erase.effect_id);
+                    auto it = ffIdMap.find(virtId);
+                    if (it != ffIdMap.end()) {
+                        writeEvent(physFd, EV_FF, static_cast<uint16_t>(it->second), 0);
+                        if (ioctl(physFd, EVIOCRMFF, it->second) == 0) {
+                            erase.retval = 0;
+                        } else {
+                            erase.retval = -errno;
+                        }
+                        ffIdMap.erase(it);
+                    } else {
+                        erase.retval = 0;
+                    }
+                    ioctl(uinputFd, UI_END_FF_ERASE, &erase);
+                }
+            }
+        } else if (uev.type == EV_FF) {
+            if (uev.code == FF_GAIN || uev.code == FF_AUTOCENTER) {
+                writeEvent(physFd, EV_FF, uev.code, uev.value);
+            } else {
+                auto it = ffIdMap.find(static_cast<int>(uev.code));
+                if (it != ffIdMap.end()) {
+                    writeEvent(physFd, EV_FF, static_cast<uint16_t>(it->second), uev.value);
+                }
+            }
+        }
+    }
 }
 
 float normalizeCentered(int val, const input_absinfo& info) {
@@ -240,11 +335,13 @@ void pollLoop() {
     jmethodID midOnState = env->GetMethodID(listenerClass, "onEvdevGrabState", "(ZLjava/lang/String;)V");
 
     int fd = -1;
+    bool physWritable = false;
     int uinputFd = -1;
     bool activePassthrough = false;
     bool fallbackReleasedGrab = false;
     int64_t startDownMs = 0;
     int activeStartCode = -1;
+    std::unordered_map<int, int> ffIdMap;
 
     std::string devName;
     input_absinfo absInfo[ABS_CNT] = {};
@@ -261,9 +358,10 @@ void pollLoop() {
     auto exitPassthroughAndNotify = [&](bool notifyReclaim) {
         if (uinputFd >= 0 && activeStartCode >= 0) {
             // Release synthetic Start key before destroying virtual gamepad
-            writeUinputEvent(uinputFd, EV_KEY, static_cast<uint16_t>(activeStartCode), 0);
-            writeUinputEvent(uinputFd, EV_SYN, SYN_REPORT, 0);
+            writeEvent(uinputFd, EV_KEY, static_cast<uint16_t>(activeStartCode), 0);
+            writeEvent(uinputFd, EV_SYN, SYN_REPORT, 0);
         }
+        clearPhysicalFfEffects(fd, ffIdMap);
         destroyUinputDevice(uinputFd);
         if (fallbackReleasedGrab && fd >= 0) {
             ioctl(fd, EVIOCGRAB, 1);
@@ -287,7 +385,7 @@ void pollLoop() {
 
     while (g_running.load()) {
         if (fd < 0) {
-            fd = findAndOpenGamepad(devName, true);
+            fd = findAndOpenGamepad(devName, true, physWritable);
             g_fd.store(fd);
             if (fd >= 0) {
                 memset(absInfo, 0, sizeof(absInfo));
@@ -299,6 +397,7 @@ void pollLoop() {
                 fallbackReleasedGrab = false;
                 startDownMs = 0;
                 activeStartCode = -1;
+                ffIdMap.clear();
                 jstring jname = env->NewStringUTF(devName.c_str());
                 env->CallVoidMethod(g_listener_global, midOnState, JNI_TRUE, jname);
                 env->DeleteLocalRef(jname);
@@ -315,8 +414,9 @@ void pollLoop() {
         if (wantPass && !activePassthrough) {
             startDownMs = 0;
             activeStartCode = -1;
+            ffIdMap.clear();
             int homeCode = g_home_code.load();
-            uinputFd = createFilteredUinputDevice(fd, devName, absInfo, homeCode);
+            uinputFd = createFilteredUinputDevice(fd, physWritable, devName, absInfo, homeCode);
             if (uinputFd >= 0) {
                 // Keep EVIOCGRAB = 1 on physical device so Home/Guide NEVER leaks to Android!
                 fallbackReleasedGrab = false;
@@ -331,10 +431,17 @@ void pollLoop() {
             exitPassthroughAndNotify(false);
         }
 
-        struct pollfd pfd {};
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        int ret = poll(&pfd, 1, 50);
+        struct pollfd pfds[2] {};
+        pfds[0].fd = fd;
+        pfds[0].events = POLLIN;
+        nfds_t nfds = 1;
+        if (activePassthrough && uinputFd >= 0) {
+            pfds[1].fd = uinputFd;
+            pfds[1].events = POLLIN;
+            nfds = 2;
+        }
+
+        int ret = poll(pfds, nfds, 50);
         if (ret < 0) {
             if (errno == EINTR) continue;
             break;
@@ -350,8 +457,14 @@ void pollLoop() {
 
         if (ret == 0) continue;
 
-        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+        // Forward Force Feedback (rumble) upload/erase/play/stop commands from uinput -> physical gamepad
+        if (nfds == 2 && (pfds[1].revents & POLLIN)) {
+            handleUinputFeedbackEvents(uinputFd, fd, ffIdMap);
+        }
+
+        if (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             LOGW("Gamepad disconnected: %s", devName.c_str());
+            ffIdMap.clear();
             destroyUinputDevice(uinputFd);
             activePassthrough = false;
             fallbackReleasedGrab = false;
@@ -366,6 +479,8 @@ void pollLoop() {
             env->DeleteLocalRef(jname);
             continue;
         }
+
+        if (!(pfds[0].revents & POLLIN)) continue;
 
         struct input_event ev {};
         while (read(fd, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
@@ -389,18 +504,18 @@ void pollLoop() {
                             startDownMs = nowMs();
                             activeStartCode = ev.code;
                         }
-                        writeUinputEvent(uinputFd, ev.type, ev.code, ev.value);
+                        writeEvent(uinputFd, ev.type, ev.code, ev.value);
                     } else if (ev.value == 0) {
                         startDownMs = 0;
                         activeStartCode = -1;
-                        writeUinputEvent(uinputFd, ev.type, ev.code, ev.value);
+                        writeEvent(uinputFd, ev.type, ev.code, ev.value);
                     }
                     continue;
                 }
 
-                // 3) All other keys, axes, and SYN frames pass straight through to uinput virtual gamepad
+                // 3) All other keys, sticks, triggers, D-Pad, and SYN frames pass straight through to uinput
                 if (uinputFd >= 0 && (ev.type == EV_KEY || ev.type == EV_ABS || ev.type == EV_SYN)) {
-                    writeUinputEvent(uinputFd, ev.type, ev.code, ev.value);
+                    writeEvent(uinputFd, ev.type, ev.code, ev.value);
                 }
                 continue;
             }
@@ -434,6 +549,7 @@ void pollLoop() {
         }
     }
 
+    clearPhysicalFfEffects(fd, ffIdMap);
     destroyUinputDevice(uinputFd);
     if (fd >= 0) {
         ioctl(fd, EVIOCGRAB, 0);
