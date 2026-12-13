@@ -23,11 +23,17 @@ namespace {
 
 JavaVM* g_vm = nullptr;
 std::atomic<bool> g_running{false};
+std::atomic<bool> g_passthrough{false};
+std::atomic<int> g_fd{-1};
 std::thread g_thread;
 jobject g_listener_global = nullptr;
 
 inline bool testBit(const uint8_t* bits, int bit) {
     return (bits[bit / 8] & (1u << (bit % 8))) != 0;
+}
+
+inline bool isHomeOrGuideKey(int code) {
+    return code == BTN_MODE || code == KEY_HOMEPAGE || code == KEY_HOME;
 }
 
 bool isGamepadDevice(int fd, std::string& outName) {
@@ -49,12 +55,12 @@ bool isGamepadDevice(int fd, std::string& outName) {
     return hasGamepadButtons && hasSticks;
 }
 
-int findAndGrabGamepad(std::string& outName) {
+int findAndOpenGamepad(std::string& outName, bool grabExclusive) {
     DIR* dir = opendir("/dev/input");
     if (!dir) return -1;
 
     struct dirent* ent = nullptr;
-    int grabbedFd = -1;
+    int openedFd = -1;
     while ((ent = readdir(dir)) != nullptr) {
         if (strncmp(ent->d_name, "event", 5) != 0) continue;
         std::string path = std::string("/dev/input/") + ent->d_name;
@@ -63,10 +69,10 @@ int findAndGrabGamepad(std::string& outName) {
 
         std::string devName;
         if (isGamepadDevice(fd, devName)) {
-            if (ioctl(fd, EVIOCGRAB, 1) == 0) {
-                LOGI("Exclusively grabbed gamepad: %s (%s)", devName.c_str(), path.c_str());
+            if (!grabExclusive || ioctl(fd, EVIOCGRAB, 1) == 0) {
+                LOGI("Opened gamepad: %s (%s) exclusive=%d", devName.c_str(), path.c_str(), grabExclusive ? 1 : 0);
                 outName = devName;
-                grabbedFd = fd;
+                openedFd = fd;
                 break;
             } else {
                 LOGW("Found gamepad %s (%s) but EVIOCGRAB failed: %s",
@@ -76,7 +82,7 @@ int findAndGrabGamepad(std::string& outName) {
         close(fd);
     }
     closedir(dir);
-    return grabbedFd;
+    return openedFd;
 }
 
 float normalizeCentered(int val, const input_absinfo& info) {
@@ -121,7 +127,9 @@ void pollLoop() {
 
     while (g_running.load()) {
         if (fd < 0) {
-            fd = findAndGrabGamepad(devName);
+            bool wantGrab = !g_passthrough.load();
+            fd = findAndOpenGamepad(devName, wantGrab);
+            g_fd.store(fd);
             if (fd >= 0) {
                 memset(absInfo, 0, sizeof(absInfo));
                 for (int c = 0; c < ABS_CNT; ++c) {
@@ -130,7 +138,7 @@ void pollLoop() {
                     lastSentRaw[c] = -999999;
                 }
                 jstring jname = env->NewStringUTF(devName.c_str());
-                env->CallVoidMethod(g_listener_global, midOnState, JNI_TRUE, jname);
+                env->CallVoidMethod(g_listener_global, midOnState, wantGrab ? JNI_TRUE : JNI_FALSE, jname);
                 env->DeleteLocalRef(jname);
             } else {
                 for (int i = 0; i < 10 && g_running.load(); ++i) {
@@ -155,6 +163,7 @@ void pollLoop() {
             ioctl(fd, EVIOCGRAB, 0);
             close(fd);
             fd = -1;
+            g_fd.store(-1);
             jstring jname = env->NewStringUTF("");
             env->CallVoidMethod(g_listener_global, midOnState, JNI_FALSE, jname);
             env->DeleteLocalRef(jname);
@@ -163,6 +172,23 @@ void pollLoop() {
 
         struct input_event ev {};
         while (read(fd, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
+            if (g_passthrough.load()) {
+                // In handover/passthrough mode: ignore all normal game inputs,
+                // ONLY monitor Xbox Home/Guide button to immediately reclaim exclusive grab.
+                if (ev.type == EV_KEY && ev.value == 1 && isHomeOrGuideKey(ev.code)) {
+                    LOGI("Home/Guide key (%d) detected during passthrough -> reclaiming exclusive grab", ev.code);
+                    ioctl(fd, EVIOCGRAB, 1);
+                    g_passthrough.store(false);
+                    jstring jname = env->NewStringUTF(devName.c_str());
+                    env->CallVoidMethod(g_listener_global, midOnState, JNI_TRUE, jname);
+                    env->DeleteLocalRef(jname);
+                    env->CallVoidMethod(g_listener_global, midOnRawKey,
+                                        static_cast<jint>(ev.code),
+                                        static_cast<jint>(1));
+                }
+                continue;
+            }
+
             if (ev.type == EV_KEY) {
                 if (ev.value == 0 || ev.value == 1) {
                     env->CallVoidMethod(g_listener_global, midOnRawKey,
@@ -173,7 +199,6 @@ void pollLoop() {
                 const input_absinfo& info = absInfo[ev.code];
                 float centered = normalizeCentered(ev.value, info);
                 float trigger = normalizeTrigger(ev.value, info);
-                // Throttle tiny analog jitter to avoid flooding Binder
                 bool isHat = (ev.code == ABS_HAT0X || ev.code == ABS_HAT0Y);
                 if (isHat) {
                     if (ev.value != lastSentRaw[ev.code]) {
@@ -196,8 +221,10 @@ void pollLoop() {
     if (fd >= 0) {
         ioctl(fd, EVIOCGRAB, 0);
         close(fd);
+        g_fd.store(-1);
         LOGI("Released EVIOCGRAB for %s", devName.c_str());
     }
+    g_passthrough.store(false);
 
     if (g_listener_global) {
         jstring jname = env->NewStringUTF("");
@@ -226,9 +253,24 @@ Java_com_tqhyg_vrlauncher_privileged_EvdevGamepadGrabber_nativeStart(
     if (g_vm == nullptr) {
         env->GetJavaVM(&g_vm);
     }
+    g_passthrough.store(false);
     g_listener_global = env->NewGlobalRef(listener);
     g_running.store(true);
     g_thread = std::thread(pollLoop);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_tqhyg_vrlauncher_privileged_EvdevGamepadGrabber_nativeSetPassthrough(
+    JNIEnv* /*env*/, jobject /*thiz*/, jboolean passthrough) {
+    bool enablePass = (passthrough == JNI_TRUE);
+    g_passthrough.store(enablePass);
+    int fd = g_fd.load();
+    if (fd >= 0) {
+        int res = ioctl(fd, EVIOCGRAB, enablePass ? 0 : 1);
+        LOGI("nativeSetPassthrough(%d) ioctl(EVIOCGRAB) ret=%d", enablePass ? 1 : 0, res);
+        return (res == 0) ? JNI_TRUE : JNI_FALSE;
+    }
     return JNI_TRUE;
 }
 
@@ -237,6 +279,7 @@ Java_com_tqhyg_vrlauncher_privileged_EvdevGamepadGrabber_nativeStop(
     JNIEnv* /*env*/, jobject /*thiz*/) {
     if (!g_running.load()) return;
     g_running.store(false);
+    g_passthrough.store(false);
     if (g_thread.joinable()) {
         g_thread.join();
     }

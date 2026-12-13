@@ -164,6 +164,43 @@ class PanelManager(
     var gamepadGrabbed: Boolean = false
 
     @Volatile
+    var gamepadHandoverActive: Boolean = false
+        private set
+
+    @Volatile
+    var gamepadHandoverDisplayId: Int = -1
+        private set
+
+    fun enterGamepadHandover(panel: VrPanel) {
+        if (panel.type != PanelType.THIRD_PARTY_APP || panel.displayId < 0) return
+        if (gamepadHandoverActive) return
+        showSoftKeyboard = false
+        showRadialWheel = false
+        gamepadHandoverActive = true
+        gamepadHandoverDisplayId = panel.displayId
+        Thread {
+            runCatching { privilegeManager.service?.setGamepadPassthrough(true) }
+        }.start()
+        topStatusBarPanel.needsCanvasRedraw = true
+        bottomHintBarPanel.needsCanvasRedraw = true
+        showToast("手柄已移交至 ${panel.title}（按 Xbox 键恢复）")
+    }
+
+    fun exitGamepadHandover(showFeedback: Boolean = true) {
+        if (!gamepadHandoverActive) return
+        gamepadHandoverActive = false
+        gamepadHandoverDisplayId = -1
+        Thread {
+            runCatching { privilegeManager.service?.setGamepadPassthrough(false) }
+        }.start()
+        topStatusBarPanel.needsCanvasRedraw = true
+        bottomHintBarPanel.needsCanvasRedraw = true
+        if (showFeedback) {
+            showToast("已恢复手柄控制")
+        }
+    }
+
+    @Volatile
     var wifiOn: Boolean = true
 
     @Volatile
@@ -448,13 +485,13 @@ class PanelManager(
         }
         radialWheelPanel.needsCanvasRedraw = true
         appListPanel.needsCanvasRedraw = true
-        showToast("已将 ${app.label} 设为轮盘常用应用 $slot")
+        showToast("已绑定常用 $slot：${app.label}")
     }
 
     private fun launchFavoriteSlot(slot: Int) {
         val pkg = if (slot == 1) prefs.favoriteApp1Pkg else prefs.favoriteApp2Pkg
         if (pkg.isNullOrBlank()) {
-            showToast("常用应用 $slot 未设置：在桌面选中应用按 Y 键即可绑定")
+            showToast("常用 $slot 未设置（桌面按 Y 绑定）")
             return
         }
         val app = installedApps.firstOrNull { it.packageName == pkg }
@@ -565,7 +602,6 @@ class PanelManager(
             for (i in 0 until toPauseCount) {
                 val victim = activeApps[i]
                 victim.isParked = true
-                showToast("超上限：${victim.title} 已置灰暂停（LB/RB切回即恢复）")
             }
             appListPanel.needsCanvasRedraw = true
             appSwitcherPanel.needsCanvasRedraw = true
@@ -582,6 +618,9 @@ class PanelManager(
         pendingGlInitPanels.remove(panel)
         val pkg = panel.appInfo?.packageName
         val did = panel.displayId
+        if (gamepadHandoverDisplayId == did && did >= 0) {
+            exitGamepadHandover(false)
+        }
         panel.displayId = -1
         panel.isSelfExited = true
         pendingGlReleasePanels.add(panel)
@@ -603,7 +642,7 @@ class PanelManager(
         appSwitcherPanel.needsCanvasRedraw = true
         topStatusBarPanel.needsCanvasRedraw = true
         updateLayoutTargets()
-        showToast("已彻底关闭并清理 ${panel.title}")
+        showToast("已关闭 ${panel.title}")
     }
 
     fun processGlInitializations() {
@@ -631,7 +670,7 @@ class PanelManager(
             Thread {
                 val svc = privilegeManager.service
                 if (svc == null) {
-                    showToast("特权服务未连接，无法创建虚拟屏")
+                    showToast("特权服务未连接，无法启动应用")
                     return@Thread
                 }
                 val displayId = runCatching {
@@ -659,7 +698,7 @@ class PanelManager(
                     appSwitcherPanel.needsCanvasRedraw = true
                 } else {
                     Log.e(TAG, "createVirtualDisplay failed for ${app.packageName}")
-                    showToast("创建虚拟屏失败，请检查 Root/Shizuku 权限")
+                    showToast("启动应用失败，请检查权限")
                 }
             }.start()
         }
@@ -722,7 +761,8 @@ class PanelManager(
                             topStatusBarPanel.needsCanvasRedraw = true
                             appListPanel.needsCanvasRedraw = true
                             updateLayoutTargets()
-                            showToast("${p.title} 已退出，已自动回收虚拟屏")
+                            if (gamepadHandoverDisplayId == did) exitGamepadHandover(false)
+                            showToast("${p.title} 已退出")
                         }
                     }
                 } else {
@@ -783,12 +823,12 @@ class PanelManager(
                 onSaveOpticsPreset = {
                     prefs.saveCustomOpticsPreset()
                     settingsPanel.needsCanvasRedraw = true
-                    showToast("已保存光学参数为「我的盒子预设」")
+                    showToast("已保存盒子预设")
                 },
                 onLoadOpticsPreset = {
                     if (prefs.loadCustomOpticsPreset()) {
                         settingsPanel.needsCanvasRedraw = true
-                        showToast("已加载「我的盒子预设」")
+                        showToast("已加载盒子预设")
                     } else {
                         showToast("尚未保存盒子预设")
                     }
@@ -853,6 +893,7 @@ class PanelManager(
                 btOn = btOn,
                 vpnOn = vpnOn,
                 gamepadGrabbed = gamepadGrabbed,
+                gamepadHandover = gamepadHandoverActive,
                 activeApps = activeCount,
                 maxApps = prefs.maxActiveApps,
                 showFps = prefs.showFpsInTopBar,
@@ -920,6 +961,11 @@ class PanelManager(
     private fun buildContextHintChips(): List<BuiltinPanelRenderer.HintChip> {
         val confirm = if (prefs.xboxABackBConfirm) "B" else "A"
         val back = if (prefs.xboxABackBConfirm) "A" else "B"
+        if (gamepadHandoverActive) {
+            return listOf(
+                BuiltinPanelRenderer.HintChip("Xbox 键", "恢复手柄控制")
+            )
+        }
         if (showRadialWheel) {
             return listOf(
                 BuiltinPanelRenderer.HintChip("RS", "选扇区松LT执行"),
@@ -982,15 +1028,15 @@ class PanelManager(
             PanelType.APP_SWITCHER -> listOf(
                 BuiltinPanelRenderer.HintChip("D-PAD", "选卡片"),
                 BuiltinPanelRenderer.HintChip(confirm, "切换/重开"),
-                BuiltinPanelRenderer.HintChip("长按X", "彻底关闭"),
+                BuiltinPanelRenderer.HintChip("长按X", "关闭应用"),
                 BuiltinPanelRenderer.HintChip("LB/RB", "切面板"),
                 BuiltinPanelRenderer.HintChip("LT", "轮盘")
             )
             PanelType.THIRD_PARTY_APP -> listOf(
                 BuiltinPanelRenderer.HintChip(confirm, "确认"),
                 BuiltinPanelRenderer.HintChip(back, "返回"),
-                BuiltinPanelRenderer.HintChip("X", "菜单键"),
-                BuiltinPanelRenderer.HintChip("Y", "软键盘"),
+                BuiltinPanelRenderer.HintChip("Y", "移交手柄"),
+                BuiltinPanelRenderer.HintChip("LS", "键盘"),
                 BuiltinPanelRenderer.HintChip("LB/RB", "切面板"),
                 BuiltinPanelRenderer.HintChip("LT", "轮盘")
             )

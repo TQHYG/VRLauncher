@@ -398,7 +398,7 @@ class VrSceneRenderer(
             val s = baseScale * panel.currentScale
             Matrix.scaleM(modelMat, 0, panelW * s, panelH * s, s)
 
-            val showCursor = isFocused && !overlayActive &&
+            val showCursor = isFocused && !overlayActive && !panelManager.gamepadHandoverActive &&
                 renderPanel.type == PanelType.THIRD_PARTY_APP &&
                 (renderPanel.appInfo == null || prefs.getAppLaunchConfig(renderPanel.appInfo.packageName).showCursor)
 

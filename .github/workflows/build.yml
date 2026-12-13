@@ -3,13 +3,12 @@ name: Build VRLauncher APK
 on:
   push:
     branches: [ main, master ]
-    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -80,12 +79,3 @@ jobs:
           name: VRLauncher-release-unsigned-apk
           path: dist/VRLauncher-release-unsigned.apk
           if-no-files-found: error
-
-      - name: Create GitHub Release on Tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/VRLauncher-debug.apk
-            dist/VRLauncher-release-unsigned.apk
-          generate_release_notes: true

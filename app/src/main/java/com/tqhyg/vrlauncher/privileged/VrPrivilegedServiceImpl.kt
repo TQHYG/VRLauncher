@@ -343,9 +343,23 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
         }
     }
 
+    override fun injectRawKeyEvent(displayId: Int, event: KeyEvent?): Boolean {
+        if (event == null || displayId < 0) return false
+        return injectInputEventForDisplay(event, displayId)
+    }
+
+    override fun injectRawMotionEvent(displayId: Int, event: MotionEvent?): Boolean {
+        if (event == null || displayId < 0) return false
+        return injectInputEventForDisplay(event, displayId)
+    }
+
     override fun startGamepadGrab(callback: IGamepadCallback?): Boolean {
         if (callback == null) return false
         return evdevGrabber.start(callback)
+    }
+
+    override fun setGamepadPassthrough(passthrough: Boolean): Boolean {
+        return evdevGrabber.setPassthrough(passthrough)
     }
 
     override fun stopGamepadGrab() {

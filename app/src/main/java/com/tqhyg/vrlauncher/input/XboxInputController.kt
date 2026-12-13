@@ -81,6 +81,14 @@ class XboxInputController(
         if (value == 2) return
         val isDown = value == 1
 
+        // Xbox Home / Guide key (BTN_MODE=316, KEY_HOMEPAGE=172, KEY_HOME=102) reclaims handover immediately
+        if (panelManager.gamepadHandoverActive) {
+            if (isDown && (linuxCode == 316 || linuxCode == 172 || linuxCode == 102)) {
+                mainHandler.post { panelManager.exitGamepadHandover(true) }
+            }
+            return
+        }
+
         when (linuxCode) {
             544 -> { if (isDown) mainHandler.post { handleDpad(0, -1, KeyEvent.KEYCODE_DPAD_UP) }; return }
             545 -> { if (isDown) mainHandler.post { handleDpad(0, 1, KeyEvent.KEYCODE_DPAD_DOWN) }; return }
@@ -95,6 +103,7 @@ class XboxInputController(
     }
 
     fun onRawEvdevAxis(linuxCode: Int, normCentered: Float, normTrigger: Float, rawValue: Int) {
+        if (panelManager.gamepadHandoverActive) return
         val matches = mapping.findActionsForAxis(linuxCode)
         for ((action, binding) in matches) {
             val signed = if (binding.inverted) -normCentered else normCentered
@@ -143,6 +152,21 @@ class XboxInputController(
     // ==================== FALLBACK: ACTIVITY INPUT EVENTS ====================
 
     fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (panelManager.gamepadHandoverActive) {
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_MODE || keyCode == KeyEvent.KEYCODE_HOME) {
+                panelManager.exitGamepadHandover(true)
+                return true
+            }
+            if (isGamepadEvent(event) || isNavKey(keyCode)) {
+                val did = panelManager.gamepadHandoverDisplayId
+                if (did >= 0) {
+                    val copy = KeyEvent(event)
+                    injectAsync { privilegeManager.service?.injectRawKeyEvent(did, copy) }
+                }
+                return true
+            }
+            return false
+        }
         if (evdevGrabActive) return true
         if (!isGamepadEvent(event) && !isNavKey(keyCode)) return false
         if (event.repeatCount > 0 && keyCode !in setOf(
@@ -166,6 +190,20 @@ class XboxInputController(
     }
 
     fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (panelManager.gamepadHandoverActive) {
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_MODE || keyCode == KeyEvent.KEYCODE_HOME) {
+                return true
+            }
+            if (isGamepadEvent(event) || isNavKey(keyCode)) {
+                val did = panelManager.gamepadHandoverDisplayId
+                if (did >= 0) {
+                    val copy = KeyEvent(event)
+                    injectAsync { privilegeManager.service?.injectRawKeyEvent(did, copy) }
+                }
+                return true
+            }
+            return false
+        }
         if (evdevGrabActive) return true
         if (!isGamepadEvent(event) && !isNavKey(keyCode)) return false
         val mapped = androidKeyToAction(keyCode)
@@ -177,6 +215,25 @@ class XboxInputController(
     }
 
     fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (panelManager.gamepadHandoverActive) {
+            if ((event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+                (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+            ) {
+                val did = panelManager.gamepadHandoverDisplayId
+                if (did >= 0) {
+                    val copy = MotionEvent.obtain(event)
+                    injectAsync {
+                        try {
+                            privilegeManager.service?.injectRawMotionEvent(did, copy)
+                        } finally {
+                            copy.recycle()
+                        }
+                    }
+                }
+                return true
+            }
+            return false
+        }
         if (evdevGrabActive) return true
         if ((event.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK &&
             (event.source and InputDevice.SOURCE_GAMEPAD) != InputDevice.SOURCE_GAMEPAD
@@ -337,6 +394,7 @@ class XboxInputController(
     }
 
     fun tick(dtSec: Float) {
+        if (panelManager.gamepadHandoverActive) return
         if (isLtPressed && panelManager.showRadialWheel) {
             panelManager.updateRadialWheelSelection(rightStickX, rightStickY)
             return
@@ -523,7 +581,7 @@ class XboxInputController(
         val focused = panelManager.getFocusedPanel()
         when (focused.type) {
             PanelType.APP_LIST -> panelManager.toggleAppListSettingsFlip()
-            PanelType.APP_SWITCHER -> panelManager.showToast("提示：长按 X 键关闭并回收当前选中的应用")
+            PanelType.APP_SWITCHER -> panelManager.showToast("长按 X 键关闭选中的应用")
             PanelType.THIRD_PARTY_APP -> if (focused.displayId >= 0) injectKeyTap(focused.displayId, KeyEvent.KEYCODE_MENU)
             else -> panelManager.focusPanel(panelManager.appSwitcherPanel)
         }
@@ -550,7 +608,7 @@ class XboxInputController(
                 }
                 focused.needsCanvasRedraw = true
             }
-            PanelType.THIRD_PARTY_APP -> panelManager.toggleSoftKeyboard()
+            PanelType.THIRD_PARTY_APP -> panelManager.enterGamepadHandover(focused)
             else -> if (panelManager.showSoftKeyboard) panelManager.setSoftKeyboardVisible(false)
         }
     }

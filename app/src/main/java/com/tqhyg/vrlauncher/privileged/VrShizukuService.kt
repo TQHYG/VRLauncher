@@ -52,8 +52,17 @@ class VrShizukuService : IVrPrivilegedService.Stub {
     override fun injectScrollEvent(displayId: Int, x: Float, y: Float, vScroll: Float, hScroll: Float): Boolean =
         impl.injectScrollEvent(displayId, x, y, vScroll, hScroll)
 
+    override fun injectRawKeyEvent(displayId: Int, event: android.view.KeyEvent?): Boolean =
+        impl.injectRawKeyEvent(displayId, event)
+
+    override fun injectRawMotionEvent(displayId: Int, event: android.view.MotionEvent?): Boolean =
+        impl.injectRawMotionEvent(displayId, event)
+
     override fun startGamepadGrab(callback: IGamepadCallback?): Boolean =
         impl.startGamepadGrab(callback)
+
+    override fun setGamepadPassthrough(passthrough: Boolean): Boolean =
+        impl.setGamepadPassthrough(passthrough)
 
     override fun stopGamepadGrab() = impl.stopGamepadGrab()
 

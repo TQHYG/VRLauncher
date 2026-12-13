@@ -15,6 +15,11 @@ class EvdevGamepadGrabber {
         return runCatching { nativeStart(this) }.getOrDefault(false)
     }
 
+    fun setPassthrough(passthrough: Boolean): Boolean {
+        if (!loaded) return false
+        return runCatching { nativeSetPassthrough(passthrough) }.getOrDefault(false)
+    }
+
     fun stop() {
         if (!loaded) return
         runCatching { nativeStop() }
@@ -37,6 +42,7 @@ class EvdevGamepadGrabber {
     }
 
     private external fun nativeStart(listener: EvdevGamepadGrabber): Boolean
+    private external fun nativeSetPassthrough(passthrough: Boolean): Boolean
     private external fun nativeStop()
 
     companion object {

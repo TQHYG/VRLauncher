@@ -1,5 +1,7 @@
 package com.tqhyg.vrlauncher.privileged;
 
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
 import com.tqhyg.vrlauncher.privileged.IGamepadCallback;
 
@@ -29,8 +31,13 @@ interface IVrPrivilegedService {
     boolean injectKeyEventWithMeta(int displayId, int keyCode, int action, int metaState);
     boolean injectScrollEvent(int displayId, float x, float y, float vScroll, float hScroll);
 
+    /** Forward native Android gamepad KeyEvent / MotionEvent 1:1 to a VirtualDisplay during gamepad handover. */
+    boolean injectRawKeyEvent(int displayId, in KeyEvent event);
+    boolean injectRawMotionEvent(int displayId, in MotionEvent event);
+
     /** Exclusively grabs connected Bluetooth Xbox/gamepad /dev/input/event* via EVIOCGRAB (Root). */
     boolean startGamepadGrab(IGamepadCallback callback);
+    boolean setGamepadPassthrough(boolean passthrough);
     void stopGamepadGrab();
 
     /** Returns true if Android InputMethodManager currently reports an active soft keyboard request. */

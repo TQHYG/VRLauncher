@@ -3,6 +3,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val releaseStoreFilePath: String? = System.getenv("SIGNING_STORE_FILE")?.takeIf { it.isNotBlank() }
+val releaseStoreFile = releaseStoreFilePath?.let { file(it) }?.takeIf { it.exists() }
+val hasReleaseSigning = releaseStoreFile != null &&
+    !System.getenv("SIGNING_STORE_PASSWORD").isNullOrBlank() &&
+    !System.getenv("SIGNING_KEY_ALIAS").isNullOrBlank() &&
+    !System.getenv("SIGNING_KEY_PASSWORD").isNullOrBlank()
+
+val resolvedVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1
+val resolvedVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.1.0-mvp"
+
 android {
     namespace = "com.tqhyg.vrlauncher"
     compileSdk = 36
@@ -11,8 +21,8 @@ android {
         applicationId = "com.tqhyg.vrlauncher"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-mvp"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         ndkVersion = "29.0.14206865"
 
@@ -27,6 +37,20 @@ android {
         }
     }
 
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS")
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -34,6 +58,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             isMinifyEnabled = false

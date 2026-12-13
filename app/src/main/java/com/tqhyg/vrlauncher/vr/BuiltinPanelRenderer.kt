@@ -434,7 +434,7 @@ class BuiltinPanelRenderer(
                 val next = dpiOptions[(idx + 1) % dpiOptions.size]
                 prefs.setAppLaunchConfig(app.packageName, cfg.copy(dpi = next))
             },
-            Pair("虚拟屏帧率：${if (cfg.refreshRateHz <= 0) "跟随全局" else "${cfg.refreshRateHz} Hz"}") {
+            Pair("帧率：${if (cfg.refreshRateHz <= 0) "跟随全局" else "${cfg.refreshRateHz} Hz"}") {
                 val idx = fpsOptions.indexOf(cfg.refreshRateHz).let { if (it < 0) 0 else it }
                 val next = fpsOptions[(idx + 1) % fpsOptions.size]
                 prefs.setAppLaunchConfig(app.packageName, cfg.copy(refreshRateHz = next))
@@ -516,7 +516,7 @@ class BuiltinPanelRenderer(
                 canvas,
                 panel.widthPx,
                 "已打开的应用切换器 (${runningApps.size})",
-                "十字键选卡片  |  确认键切换/恢复  |  长按 X 关闭并回收虚拟屏与进程"
+                "十字键选卡片  |  确认键切换  |  长按 X 关闭应用"
             )
 
             val selected = (selectedIndexByPanel[panel.id] ?: 0).coerceIn(0, runningApps.lastIndex.coerceAtLeast(0))
@@ -752,12 +752,12 @@ class BuiltinPanelRenderer(
                 val savePresetRect = RectF(36f, y + 6f, 36f + halfW, y + 68f)
                 val saveIdx = regions.size
                 regions.add(ClickableRegion("save_optics_preset", savePresetRect, 0, opticsRows.size, null, onSaveOpticsPreset))
-                drawStyledButton(canvas, savePresetRect, "保存光学参数为「我的盒子预设」", saveIdx == selected, theme.accentColor, true)
+                drawStyledButton(canvas, savePresetRect, "保存为盒子预设", saveIdx == selected, theme.accentColor, true)
 
                 val loadPresetRect = RectF(48f + halfW, y + 6f, panel.widthPx - 36f, y + 68f)
                 val loadIdx = regions.size
                 regions.add(ClickableRegion("load_optics_preset", loadPresetRect, 1, opticsRows.size, null, onLoadOpticsPreset))
-                val loadLabel = if (prefs.hasSavedOpticsPreset) "加载「我的盒子预设」" else "加载预设（未保存）"
+                val loadLabel = if (prefs.hasSavedOpticsPreset) "加载盒子预设" else "加载预设（未保存）"
                 drawStyledButton(canvas, loadPresetRect, loadLabel, loadIdx == selected, Color.argb(235, 226, 232, 240), false)
                 y += 76f
 
@@ -776,7 +776,7 @@ class BuiltinPanelRenderer(
                 drawStyledButton(canvas, backMainRect, "‹ 返回主设置", backMainIdx == selected, Color.argb(235, 226, 232, 240), false)
 
                 canvas.restore()
-                drawFooter(canvas, panel.widthPx, panel.heightPx, "「我的盒子预设」仅保存上述光学参数，不影响刷新率/虚拟屏等常规设置")
+                drawFooter(canvas, panel.widthPx, panel.heightPx, "盒子预设仅保存上述光学参数，不影响其他设置")
                 regionsByPanel[panel.id] = regions
                 return
             }
@@ -834,19 +834,19 @@ class BuiltinPanelRenderer(
                     { prefs.headFollowMode = prefs.headFollowMode.next(); onSettingsChanged() }
                 ),
                 SettingRow(
-                    "虚拟屏默认分辨率",
+                    "应用默认分辨率",
                     prefs.currentResolutionTier.label,
                     { prefs.resolutionTierId = tiers[(curTierIdx - 1 + tiers.size) % tiers.size].id; onSettingsChanged() },
                     { prefs.resolutionTierId = tiers[(curTierIdx + 1) % tiers.size].id; onSettingsChanged() }
                 ),
                 SettingRow(
-                    "虚拟屏默认 DPI",
+                    "应用默认 DPI",
                     "${prefs.virtualDisplayDpi} dpi",
                     { prefs.virtualDisplayDpi = dpiList[(curDpiIdx - 1 + dpiList.size) % dpiList.size]; onSettingsChanged() },
                     { prefs.virtualDisplayDpi = dpiList[(curDpiIdx + 1) % dpiList.size]; onSettingsChanged() }
                 ),
                 SettingRow(
-                    "虚拟屏默认帧率",
+                    "应用默认帧率",
                     vdFpsLabel,
                     {
                         prefs.virtualDisplayRefreshRateHz = vdFpsChoices[(curVdFpsIdx - 1 + vdFpsChoices.size) % vdFpsChoices.size]
@@ -859,7 +859,7 @@ class BuiltinPanelRenderer(
                 ),
                 SettingRow(
                     "系统输入法策略",
-                    if (prefs.imeDisplayPolicy == 0) "虚拟屏内显示" else "隐藏系统输入法",
+                    if (prefs.imeDisplayPolicy == 0) "应用内显示" else "隐藏系统输入法",
                     {
                         prefs.imeDisplayPolicy = if (prefs.imeDisplayPolicy == 0) 2 else 0
                         onImePolicyChanged(prefs.imeDisplayPolicy)
@@ -1005,7 +1005,7 @@ class BuiltinPanelRenderer(
             }
             canvas.restore()
 
-            drawFooter(canvas, panel.widthPx, panel.heightPx, "长按桌面应用图标也可在普通 2D 屏幕进入此设置页 · 右摇杆上下滚动")
+            drawFooter(canvas, panel.widthPx, panel.heightPx, "右摇杆上下滚动 · 长按桌面图标可进入 2D 设置")
             regionsByPanel[panel.id] = regions
         } finally {
             surface.unlockCanvasAndPost(canvas)
@@ -1225,6 +1225,7 @@ class BuiltinPanelRenderer(
         btOn: Boolean,
         vpnOn: Boolean,
         gamepadGrabbed: Boolean,
+        gamepadHandover: Boolean = false,
         activeApps: Int,
         maxApps: Int,
         showFps: Boolean = false,
@@ -1261,14 +1262,27 @@ class BuiltinPanelRenderer(
             } else {
                 RectF(rect.centerX() - 108f, cy - 22f, rect.centerX() + 108f, cy + 22f)
             }
-            fillPaint.color = if (gamepadGrabbed) theme.accentSoftBg else Color.argb(200, 226, 232, 240)
+            fillPaint.color = when {
+                gamepadHandover -> Color.argb(225, 224, 231, 255)
+                gamepadGrabbed -> theme.accentSoftBg
+                else -> Color.argb(200, 226, 232, 240)
+            }
             canvas.drawRoundRect(padPill, 22f, 22f, fillPaint)
-            val padColor = if (gamepadGrabbed) theme.accentColor else theme.textSecondary
+            val padColor = if (gamepadHandover || gamepadGrabbed) theme.accentColor else theme.textSecondary
             drawGamepadIcon(canvas, padPill.left + 30f, cy, 15f, padColor)
-            fillPaint.color = if (gamepadGrabbed) Color.parseColor("#22C55E") else Color.parseColor("#F59E0B")
+            fillPaint.color = when {
+                gamepadHandover -> Color.parseColor("#6366F1")
+                gamepadGrabbed -> Color.parseColor("#22C55E")
+                else -> Color.parseColor("#F59E0B")
+            }
             canvas.drawCircle(padPill.left + 60f, cy, 6f, fillPaint)
             smallPaint.color = theme.textPrimary
-            canvas.drawText(if (gamepadGrabbed) "手柄独占" else "手柄常规", padPill.left + 76f, cy + 7f, smallPaint)
+            val padText = when {
+                gamepadHandover -> "手柄已移交"
+                gamepadGrabbed -> "手柄独占"
+                else -> "手柄常规"
+            }
+            canvas.drawText(padText, padPill.left + 76f, cy + 7f, smallPaint)
 
             if (showFps) {
                 val fpsLabel = if (focusedAppFps >= 0) {

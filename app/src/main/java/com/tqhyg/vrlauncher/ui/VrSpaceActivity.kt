@@ -93,8 +93,8 @@ class VrSpaceActivity : AppCompatActivity() {
             inputController.evdevGrabActive = grabbed
             panelManager.gamepadGrabbed = grabbed
             panelManager.topStatusBarPanel.needsCanvasRedraw = true
-            if (grabbed && !deviceName.isNullOrBlank()) {
-                panelManager.showToast("已独占接管手柄：$deviceName")
+            if (grabbed && !deviceName.isNullOrBlank() && !panelManager.gamepadHandoverActive) {
+                panelManager.showToast("手柄已连接：$deviceName")
             }
         }
     }
@@ -291,6 +291,7 @@ class VrSpaceActivity : AppCompatActivity() {
         leaseHandler.removeCallbacks(toastLeaseRunnable)
         clearVrToastLeaseAsync()
         unregisterVrToastReceiver()
+        panelManager.exitGamepadHandover(false)
         stopExclusiveGamepadGrab()
         glSurfaceView.onPause()
         cardboard.pause()
