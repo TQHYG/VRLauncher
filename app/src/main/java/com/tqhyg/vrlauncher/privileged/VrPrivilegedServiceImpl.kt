@@ -59,7 +59,7 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
             runCatching {
                 surface.setFrameRate(
                     refreshRateHz,
-                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
                     Surface.CHANGE_FRAME_RATE_ALWAYS
                 )
             }

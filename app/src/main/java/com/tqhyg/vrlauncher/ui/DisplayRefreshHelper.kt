@@ -4,12 +4,15 @@ import android.app.Activity
 import android.os.Build
 import android.view.Display
 import android.view.Surface
+import android.view.View
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Enumerates system display refresh rate tiers and locks high refresh rate on both
- * WindowManager (preferredDisplayModeId / preferredRefreshRate) and Surface (setFrameRate)
+ * Enumerates system display refresh rate tiers and locks high refresh rate on
+ * WindowManager (preferredDisplayModeId / preferredRefreshRate),
+ * Surface (FRAME_RATE_COMPATIBILITY_DEFAULT + CHANGE_FRAME_RATE_ALWAYS),
+ * and Android 15/16 ARR View frame rate voting (View.setRequestedFrameRate)
  * for ColorOS / HyperOS / OriginOS / AOSP LTPO compatibility.
  */
 object DisplayRefreshHelper {
@@ -31,14 +34,15 @@ object DisplayRefreshHelper {
     }
 
     /**
-     * Applies user-selected refresh rate (0 = highest available) to the Activity Window
-     * and optionally locks the GLSurfaceView Surface frame rate.
-     * Returns the effective target refresh rate in Hz.
+     * Applies user-selected refresh rate (0 = highest available) to the Activity Window,
+     * Android 15/16 View ARR vote, and GLSurfaceView Surface.
+     * Always re-applies WindowManager attributes so OEM DisplayModeDirector receives a fresh vote.
      */
     fun applyWindowAndSurfaceRefreshRate(
         activity: Activity,
         requestedHz: Int,
-        surface: Surface? = null
+        surface: Surface? = null,
+        targetView: View? = null
     ): Float {
         val display = resolveDisplay(activity) ?: return 60f
         val cur = display.mode
@@ -53,12 +57,15 @@ object DisplayRefreshHelper {
         }
 
         val lp = activity.window.attributes
-        if (lp.preferredDisplayModeId != targetMode.modeId ||
-            abs(lp.preferredRefreshRate - targetMode.refreshRate) > 0.25f
-        ) {
-            lp.preferredDisplayModeId = targetMode.modeId
-            lp.preferredRefreshRate = targetMode.refreshRate
-            activity.window.attributes = lp
+        lp.preferredDisplayModeId = targetMode.modeId
+        lp.preferredRefreshRate = targetMode.refreshRate
+        activity.window.attributes = lp
+
+        if (Build.VERSION.SDK_INT >= 35) {
+            runCatching {
+                activity.window.decorView.requestedFrameRate = targetMode.refreshRate
+                targetView?.requestedFrameRate = targetMode.refreshRate
+            }
         }
 
         applySurfaceFrameRate(surface, targetMode.refreshRate)
@@ -71,13 +78,13 @@ object DisplayRefreshHelper {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 surface.setFrameRate(
                     refreshRateHz,
-                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
                     Surface.CHANGE_FRAME_RATE_ALWAYS
                 )
             } else {
                 surface.setFrameRate(
                     refreshRateHz,
-                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
                 )
             }
         }

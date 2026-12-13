@@ -156,7 +156,7 @@ class VrSpaceActivity : AppCompatActivity() {
             }
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                DisplayRefreshHelper.applySurfaceFrameRate(holder.surface, activeRefreshRateHz)
+                applyHostRefreshRateLock()
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {}
@@ -191,10 +191,12 @@ class VrSpaceActivity : AppCompatActivity() {
 
     private fun applyHostRefreshRateLock() {
         val surface = if (::glSurfaceView.isInitialized) glSurfaceView.holder?.surface else null
+        val targetView = if (::glSurfaceView.isInitialized) glSurfaceView else null
         val effectiveHz = DisplayRefreshHelper.applyWindowAndSurfaceRefreshRate(
             activity = this,
             requestedHz = prefs.appRefreshRateHz,
-            surface = surface
+            surface = surface,
+            targetView = targetView
         )
         activeRefreshRateHz = effectiveHz
         cardboard.setDisplayRefreshRate(effectiveHz)
@@ -274,6 +276,14 @@ class VrSpaceActivity : AppCompatActivity() {
             startExclusiveGamepadGrab()
         }
         panelManager.markAllBuiltinDirty()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            enterImmersiveFullscreen()
+            applyHostRefreshRateLock()
+        }
     }
 
     override fun onPause() {
