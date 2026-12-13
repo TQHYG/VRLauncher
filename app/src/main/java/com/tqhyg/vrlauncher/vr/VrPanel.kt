@@ -15,7 +15,8 @@ enum class PanelType {
     BOTTOM_HINT_BAR,
     SOFT_KEYBOARD,
     RADIAL_WHEEL,
-    TOAST_BANNER
+    TOAST_BANNER,
+    HUD_METER
 }
 
 /**

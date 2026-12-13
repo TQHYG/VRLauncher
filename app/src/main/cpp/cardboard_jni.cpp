@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <cstring>
 #include <cmath>
+#include <vector>
+#include <algorithm>
 
 #include "cardboard.h"
 
@@ -18,6 +20,17 @@ constexpr int64_t kPredictionTimeWithoutVsyncNanos = 50000000LL; // 50 ms
 
 JavaVM* g_vm = nullptr;
 
+struct CustomOpticsConfig {
+    bool use_custom = false;
+    float ipd_mm = 63.0f;
+    float screen_to_lens_mm = 42.0f;
+    float k1 = 0.34f;
+    float k2 = 0.15f;
+    float vertical_offset_mm = 0.0f;
+    float viewport_scale = 1.0f;
+    float ydpi = 440.0f;
+};
+
 struct CardboardContext {
     CardboardHeadTracker* head_tracker = nullptr;
     CardboardLensDistortion* lens_distortion = nullptr;
@@ -26,6 +39,7 @@ struct CardboardContext {
     int screen_height = 0;
     int last_params_changed_count = -1;
     bool distortion_dirty = true;
+    CustomOpticsConfig optics {};
 };
 
 int64_t GetBootTimeNanos() {
@@ -34,27 +48,76 @@ int64_t GetBootTimeNanos() {
     return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + static_cast<int64_t>(ts.tv_nsec);
 }
 
+void AppendVarint(std::vector<uint8_t>& out, uint32_t v) {
+    while (v >= 0x80) {
+        out.push_back(static_cast<uint8_t>((v & 0x7F) | 0x80));
+        v >>= 7;
+    }
+    out.push_back(static_cast<uint8_t>(v));
+}
+
+void AppendFloat32(std::vector<uint8_t>& out, float f) {
+    uint8_t bytes[4];
+    std::memcpy(bytes, &f, 4);
+    out.insert(out.end(), bytes, bytes + 4);
+}
+
+void AppendStringField(std::vector<uint8_t>& out, uint32_t field_num, const char* str) {
+    uint32_t len = static_cast<uint32_t>(std::strlen(str));
+    AppendVarint(out, (field_num << 3) | 2u);
+    AppendVarint(out, len);
+    out.insert(out.end(), reinterpret_cast<const uint8_t*>(str), reinterpret_cast<const uint8_t*>(str) + len);
+}
+
+void AppendFloatField(std::vector<uint8_t>& out, uint32_t field_num, float v) {
+    AppendVarint(out, (field_num << 3) | 5u);
+    AppendFloat32(out, v);
+}
+
+void AppendPackedFloats(std::vector<uint8_t>& out, uint32_t field_num, const float* vals, size_t count) {
+    AppendVarint(out, (field_num << 3) | 2u);
+    AppendVarint(out, static_cast<uint32_t>(count * 4));
+    for (size_t i = 0; i < count; ++i) {
+        AppendFloat32(out, vals[i]);
+    }
+}
+
+void AppendVarintField(std::vector<uint8_t>& out, uint32_t field_num, uint32_t v) {
+    AppendVarint(out, (field_num << 3) | 0u);
+    AppendVarint(out, v);
+}
+
+/**
+ * Encodes a standard Google Cardboard DeviceParams protobuf (cardboard_device.proto)
+ * from user-calibrated optical parameters.
+ */
+std::vector<uint8_t> EncodeCustomDeviceParams(const CustomOpticsConfig& opt) {
+    std::vector<uint8_t> buf;
+    buf.reserve(96);
+    AppendStringField(buf, 1, "VRLauncher");
+    AppendStringField(buf, 2, "CustomHeadset");
+    AppendFloatField(buf, 3, std::clamp(opt.screen_to_lens_mm, 30.0f, 65.0f) * 0.001f);
+    AppendFloatField(buf, 4, std::clamp(opt.ipd_mm, 55.0f, 75.0f) * 0.001f);
+    const float fov[4] = {50.0f, 50.0f, 50.0f, 50.0f};
+    AppendPackedFloats(buf, 5, fov, 4);
+    AppendFloatField(buf, 6, 0.035f);
+    const float dist[2] = {std::clamp(opt.k1, 0.0f, 0.80f), std::clamp(opt.k2, 0.0f, 0.80f)};
+    AppendPackedFloats(buf, 7, dist, 2);
+    // Field 11: vertical_alignment = CENTER (1) so vertical_offset_mm shifts cleanly from true center
+    AppendVarintField(buf, 11, 1u);
+    return buf;
+}
+
 void UpdateDistortionIfNeeded(CardboardContext* ctx) {
     if (!ctx || ctx->screen_width <= 0 || ctx->screen_height <= 0) {
         return;
     }
 
     int changed_count = CardboardQrCode_getDeviceParamsChangedCount();
-    if (!ctx->distortion_dirty && changed_count == ctx->last_params_changed_count && ctx->lens_distortion != nullptr) {
+    if (!ctx->distortion_dirty &&
+        (ctx->optics.use_custom || changed_count == ctx->last_params_changed_count) &&
+        ctx->lens_distortion != nullptr) {
         return;
-    }
-
-    uint8_t* encoded_params = nullptr;
-    int size = 0;
-    bool should_destroy_params = false;
-
-    CardboardQrCode_getSavedDeviceParams(&encoded_params, &size);
-    if (encoded_params != nullptr && size > 0) {
-        should_destroy_params = true;
-    } else {
-        // Fallback to built-in Cardboard V1 device profile so VR renders immediately out of the box.
-        CardboardQrCode_getCardboardV1DeviceParams(&encoded_params, &size);
-        should_destroy_params = false;
     }
 
     if (ctx->lens_distortion != nullptr) {
@@ -62,12 +125,37 @@ void UpdateDistortionIfNeeded(CardboardContext* ctx) {
         ctx->lens_distortion = nullptr;
     }
 
-    if (encoded_params != nullptr && size > 0) {
+    if (ctx->optics.use_custom) {
+        std::vector<uint8_t> custom_proto = EncodeCustomDeviceParams(ctx->optics);
         ctx->lens_distortion = CardboardLensDistortion_create(
-            encoded_params, size, ctx->screen_width, ctx->screen_height);
-        if (should_destroy_params) {
-            CardboardQrCode_destroy(encoded_params);
+            custom_proto.data(),
+            static_cast<int>(custom_proto.size()),
+            ctx->screen_width,
+            ctx->screen_height);
+        LOGI("Built custom Cardboard optics: IPD=%.1fmm, S2L=%.1fmm, k1=%.2f, k2=%.2f",
+             ctx->optics.ipd_mm, ctx->optics.screen_to_lens_mm, ctx->optics.k1, ctx->optics.k2);
+    } else {
+        uint8_t* encoded_params = nullptr;
+        int size = 0;
+        bool should_destroy_params = false;
+
+        CardboardQrCode_getSavedDeviceParams(&encoded_params, &size);
+        if (encoded_params != nullptr && size > 0) {
+            should_destroy_params = true;
+        } else {
+            CardboardQrCode_getCardboardV1DeviceParams(&encoded_params, &size);
+            should_destroy_params = false;
         }
+
+        if (encoded_params != nullptr && size > 0) {
+            ctx->lens_distortion = CardboardLensDistortion_create(
+                encoded_params, size, ctx->screen_width, ctx->screen_height);
+            if (should_destroy_params) {
+                CardboardQrCode_destroy(encoded_params);
+            }
+        }
+        LOGI("Updated Cardboard QR/default distortion meshes for %dx%d (paramsCount=%d)",
+             ctx->screen_width, ctx->screen_height, changed_count);
     }
 
     if (ctx->distortion_renderer == nullptr) {
@@ -83,8 +171,6 @@ void UpdateDistortionIfNeeded(CardboardContext* ctx) {
         CardboardLensDistortion_getDistortionMesh(ctx->lens_distortion, kRight, &right_mesh);
         CardboardDistortionRenderer_setMesh(ctx->distortion_renderer, &left_mesh, kLeft);
         CardboardDistortionRenderer_setMesh(ctx->distortion_renderer, &right_mesh, kRight);
-        LOGI("Updated Cardboard distortion meshes for %dx%d (paramsCount=%d)",
-             ctx->screen_width, ctx->screen_height, changed_count);
     }
 
     ctx->last_params_changed_count = changed_count;
@@ -143,6 +229,42 @@ Java_com_tqhyg_vrlauncher_vr_CardboardNative_nativeOnSurfaceChanged(
     ctx->screen_height = height;
     ctx->distortion_dirty = true;
     UpdateDistortionIfNeeded(ctx);
+}
+
+JNIEXPORT void JNICALL
+Java_com_tqhyg_vrlauncher_vr_CardboardNative_nativeSetOpticsParams(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle,
+    jboolean use_custom,
+    jfloat ipd_mm,
+    jfloat screen_to_lens_mm,
+    jfloat k1,
+    jfloat k2,
+    jfloat vertical_offset_mm,
+    jfloat viewport_scale,
+    jfloat ydpi) {
+    auto* ctx = reinterpret_cast<CardboardContext*>(handle);
+    if (!ctx) return;
+
+    const bool custom_flag = (use_custom == JNI_TRUE);
+    const bool lens_changed =
+        (ctx->optics.use_custom != custom_flag) ||
+        (std::fabs(ctx->optics.ipd_mm - ipd_mm) > 0.01f) ||
+        (std::fabs(ctx->optics.screen_to_lens_mm - screen_to_lens_mm) > 0.01f) ||
+        (std::fabs(ctx->optics.k1 - k1) > 0.001f) ||
+        (std::fabs(ctx->optics.k2 - k2) > 0.001f);
+
+    ctx->optics.use_custom = custom_flag;
+    ctx->optics.ipd_mm = ipd_mm;
+    ctx->optics.screen_to_lens_mm = screen_to_lens_mm;
+    ctx->optics.k1 = k1;
+    ctx->optics.k2 = k2;
+    ctx->optics.vertical_offset_mm = vertical_offset_mm;
+    ctx->optics.viewport_scale = std::clamp(viewport_scale, 0.75f, 1.0f);
+    ctx->optics.ydpi = (ydpi > 100.0f) ? ydpi : 440.0f;
+
+    if (lens_changed) {
+        ctx->distortion_dirty = true;
+    }
 }
 
 JNIEXPORT void JNICALL
@@ -225,6 +347,19 @@ Java_com_tqhyg_vrlauncher_vr_CardboardNative_nativeRenderEyeToDisplay(
     UpdateDistortionIfNeeded(ctx);
     if (!ctx->distortion_renderer) return;
 
+    // Clear full display to pure black so viewport scale / vertical offset never leave stale border pixels
+    glViewport(0, 0, ctx->screen_width, ctx->screen_height);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    const float scale = std::clamp(ctx->optics.viewport_scale, 0.75f, 1.0f);
+    const int vp_w = std::max(64, static_cast<int>(std::lround(ctx->screen_width * scale)));
+    const int vp_h = std::max(64, static_cast<int>(std::lround(ctx->screen_height * scale)));
+    const int vp_x = (ctx->screen_width - vp_w) / 2;
+    const float px_per_mm = ctx->optics.ydpi / 25.4f;
+    const int offset_y_px = static_cast<int>(std::lround(ctx->optics.vertical_offset_mm * px_per_mm));
+    const int vp_y = (ctx->screen_height - vp_h) / 2 + offset_y_px;
+
     CardboardEyeTextureDescription left_eye {};
     left_eye.texture = static_cast<uint64_t>(left_tex_id);
     left_eye.left_u = 0.0f;
@@ -242,10 +377,10 @@ Java_com_tqhyg_vrlauncher_vr_CardboardNative_nativeRenderEyeToDisplay(
     CardboardDistortionRenderer_renderEyeToDisplay(
         ctx->distortion_renderer,
         /*target=*/0,
-        /*x=*/0,
-        /*y=*/0,
-        ctx->screen_width,
-        ctx->screen_height,
+        /*x=*/vp_x,
+        /*y=*/vp_y,
+        /*width=*/vp_w,
+        /*height=*/vp_h,
         &left_eye,
         &right_eye);
 }

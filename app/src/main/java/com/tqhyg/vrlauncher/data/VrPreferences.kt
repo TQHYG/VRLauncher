@@ -35,6 +35,19 @@ enum class OrientationOverride(val key: String, val label: String) {
     }
 }
 
+enum class HeadFollowMode(val key: String, val label: String, val shortLabel: String) {
+    FIXED("fixed", "空间固定（转头看四周）", "空间固定"),
+    SMOOTH_FOLLOW("smooth", "缓动跟随（歪头缓追）", "缓动跟随"),
+    LOCKED("locked", "锁定视角（躺看免转头）", "锁定视角");
+
+    fun next(): HeadFollowMode = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromKey(key: String?): HeadFollowMode =
+            entries.firstOrNull { it.key == key } ?: FIXED
+    }
+}
+
 data class ResolutionTier(val id: String, val label: String, val shortSide: Int, val longSide: Int)
 
 data class AppLaunchConfig(
@@ -129,6 +142,72 @@ class VrPreferences(context: Context) {
         get() = prefs.getInt(KEY_CUSTOM_ACCENT_INDEX, 0).coerceIn(0, CUSTOM_ACCENTS.lastIndex)
         set(value) = prefs.edit().putInt(KEY_CUSTOM_ACCENT_INDEX, value.coerceIn(0, CUSTOM_ACCENTS.lastIndex)).apply()
 
+    /** Per-session VR window brightness percentage (5..100). */
+    var vrBrightnessPct: Int
+        get() = prefs.getInt(KEY_VR_BRIGHTNESS_PCT, 60).coerceIn(5, 100)
+        set(value) = prefs.edit().putInt(KEY_VR_BRIGHTNESS_PCT, value.coerceIn(5, 100)).apply()
+
+    /** Screen follow mode: FIXED, SMOOTH_FOLLOW, or LOCKED. */
+    var headFollowMode: HeadFollowMode
+        get() = HeadFollowMode.fromKey(prefs.getString(KEY_HEAD_FOLLOW_MODE, HeadFollowMode.FIXED.key))
+        set(value) = prefs.edit().putString(KEY_HEAD_FOLLOW_MODE, value.key).apply()
+
+    /** Custom optical calibration parameters for generic VR headsets without Cardboard QR codes. */
+    var useCustomOptics: Boolean
+        get() = prefs.getBoolean(KEY_OPTICS_USE_CUSTOM, false)
+        set(value) = prefs.edit().putBoolean(KEY_OPTICS_USE_CUSTOM, value).apply()
+
+    var opticsIpdMm: Float
+        get() = prefs.getFloat(KEY_OPTICS_IPD_MM, 63.0f).coerceIn(55.0f, 75.0f)
+        set(value) = prefs.edit().putFloat(KEY_OPTICS_IPD_MM, value.coerceIn(55.0f, 75.0f)).apply()
+
+    var opticsVerticalOffsetMm: Float
+        get() = prefs.getFloat(KEY_OPTICS_VERT_OFFSET_MM, 0.0f).coerceIn(-10.0f, 10.0f)
+        set(value) = prefs.edit().putFloat(KEY_OPTICS_VERT_OFFSET_MM, value.coerceIn(-10.0f, 10.0f)).apply()
+
+    var opticsDistortionK1: Float
+        get() = prefs.getFloat(KEY_OPTICS_K1, 0.34f).coerceIn(0.0f, 0.80f)
+        set(value) = prefs.edit().putFloat(KEY_OPTICS_K1, value.coerceIn(0.0f, 0.80f)).apply()
+
+    var opticsDistortionK2: Float
+        get() = prefs.getFloat(KEY_OPTICS_K2, 0.15f).coerceIn(0.0f, 0.80f)
+        set(value) = prefs.edit().putFloat(KEY_OPTICS_K2, value.coerceIn(0.0f, 0.80f)).apply()
+
+    var opticsScreenToLensMm: Float
+        get() = prefs.getFloat(KEY_OPTICS_SCREEN_LENS_MM, 42.0f).coerceIn(30.0f, 65.0f)
+        set(value) = prefs.edit().putFloat(KEY_OPTICS_SCREEN_LENS_MM, value.coerceIn(30.0f, 65.0f)).apply()
+
+    var opticsViewportScale: Float
+        get() = prefs.getFloat(KEY_OPTICS_VIEWPORT_SCALE, 1.00f).coerceIn(0.75f, 1.00f)
+        set(value) = prefs.edit().putFloat(KEY_OPTICS_VIEWPORT_SCALE, value.coerceIn(0.75f, 1.00f)).apply()
+
+    val hasSavedOpticsPreset: Boolean
+        get() = prefs.getBoolean(KEY_PRESET_SAVED, false)
+
+    fun saveCustomOpticsPreset() {
+        prefs.edit()
+            .putBoolean(KEY_PRESET_SAVED, true)
+            .putFloat(KEY_PRESET_IPD, opticsIpdMm)
+            .putFloat(KEY_PRESET_VERT, opticsVerticalOffsetMm)
+            .putFloat(KEY_PRESET_K1, opticsDistortionK1)
+            .putFloat(KEY_PRESET_K2, opticsDistortionK2)
+            .putFloat(KEY_PRESET_S2L, opticsScreenToLensMm)
+            .putFloat(KEY_PRESET_SCALE, opticsViewportScale)
+            .apply()
+    }
+
+    fun loadCustomOpticsPreset(): Boolean {
+        if (!hasSavedOpticsPreset) return false
+        useCustomOptics = true
+        opticsIpdMm = prefs.getFloat(KEY_PRESET_IPD, 63.0f)
+        opticsVerticalOffsetMm = prefs.getFloat(KEY_PRESET_VERT, 0.0f)
+        opticsDistortionK1 = prefs.getFloat(KEY_PRESET_K1, 0.34f)
+        opticsDistortionK2 = prefs.getFloat(KEY_PRESET_K2, 0.15f)
+        opticsScreenToLensMm = prefs.getFloat(KEY_PRESET_S2L, 42.0f)
+        opticsViewportScale = prefs.getFloat(KEY_PRESET_SCALE, 1.00f)
+        return true
+    }
+
     fun getAppLaunchConfig(packageName: String): AppLaunchConfig {
         val orient = OrientationOverride.fromKey(prefs.getString("app_orient_$packageName", null))
         val res = prefs.getString("app_res_$packageName", "default") ?: "default"
@@ -178,6 +257,22 @@ class VrPreferences(context: Context) {
         private const val KEY_IME_POLICY = "ime_display_policy"
         private const val KEY_FAV_APP_1 = "fav_app_1_pkg"
         private const val KEY_FAV_APP_2 = "fav_app_2_pkg"
+        private const val KEY_VR_BRIGHTNESS_PCT = "vr_brightness_pct"
+        private const val KEY_HEAD_FOLLOW_MODE = "head_follow_mode"
+        private const val KEY_OPTICS_USE_CUSTOM = "optics_use_custom"
+        private const val KEY_OPTICS_IPD_MM = "optics_ipd_mm"
+        private const val KEY_OPTICS_VERT_OFFSET_MM = "optics_vert_offset_mm"
+        private const val KEY_OPTICS_K1 = "optics_k1"
+        private const val KEY_OPTICS_K2 = "optics_k2"
+        private const val KEY_OPTICS_SCREEN_LENS_MM = "optics_screen_lens_mm"
+        private const val KEY_OPTICS_VIEWPORT_SCALE = "optics_viewport_scale"
+        private const val KEY_PRESET_SAVED = "optics_preset_saved"
+        private const val KEY_PRESET_IPD = "optics_preset_ipd"
+        private const val KEY_PRESET_VERT = "optics_preset_vert"
+        private const val KEY_PRESET_K1 = "optics_preset_k1"
+        private const val KEY_PRESET_K2 = "optics_preset_k2"
+        private const val KEY_PRESET_S2L = "optics_preset_s2l"
+        private const val KEY_PRESET_SCALE = "optics_preset_scale"
 
         val RESOLUTION_TIERS = listOf(
             ResolutionTier("540p", "540p (540×960)", 540, 960),

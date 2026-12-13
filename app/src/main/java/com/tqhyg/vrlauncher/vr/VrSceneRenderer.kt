@@ -4,7 +4,12 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import com.tqhyg.vrlauncher.data.HeadFollowMode
 import com.tqhyg.vrlauncher.data.VrPreferences
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import kotlin.math.sqrt
 import com.tqhyg.vrlauncher.input.XboxInputController
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -33,6 +38,9 @@ class VrSceneRenderer(
 
     private var starProgram = 0
     private var panelProgram = 0
+    private var gridProgram = 0
+    private var gridVertexBuffer: FloatBuffer? = null
+    private var gridVertexCount = 0
 
     private lateinit var starfield: StarfieldMesh
     private var lastCurvature = -1f
@@ -42,6 +50,7 @@ class VrSceneRenderer(
     private var cachedKeyboardMesh: CurvedPanelMesh? = null
     private var cachedRadialMesh: CurvedPanelMesh? = null
     private var cachedToastBannerMesh: CurvedPanelMesh? = null
+    private var cachedHudMeterMesh: CurvedPanelMesh? = null
 
     // Smoothly animated flying HUD vertical offsets
     private var currentHudTopY = 0.64f
@@ -49,6 +58,9 @@ class VrSceneRenderer(
 
     private val headPos = FloatArray(3)
     private val headQuat = FloatArray(4)
+    private val followQuat = floatArrayOf(0f, 0f, 0f, 1f)
+    private var followQuatInitialized = false
+    private val relQuat = FloatArray(4)
     private val headRotMat = FloatArray(16)
     private val headViewMat = FloatArray(16)
     private val eyeFromHeadMat = FloatArray(16)
@@ -69,6 +81,8 @@ class VrSceneRenderer(
         starfield = StarfieldMesh(starCount = 950, radius = 35f)
         starProgram = GlUtils.linkProgram(STAR_VERTEX_SHADER, STAR_FRAGMENT_SHADER)
         panelProgram = GlUtils.linkProgram(PANEL_VERTEX_SHADER, PANEL_FRAGMENT_SHADER)
+        gridProgram = GlUtils.linkProgram(GRID_VERTEX_SHADER, GRID_FRAGMENT_SHADER)
+        buildCalibrationGrid()
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -86,6 +100,7 @@ class VrSceneRenderer(
         val dtSec = ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
         lastFrameNs = nowNs
 
+        cardboard.applyOpticsFromPrefs(prefs)
         inputController.tick(dtSec)
         panelManager.processGlInitializations()
         panelManager.pollSystemStatusIfNeeded()
@@ -120,6 +135,9 @@ class VrSceneRenderer(
         if (panelManager.toastBannerAlpha > 0.01f) {
             panelManager.toastBannerPanel.updateTextureIfReady()
         }
+        if (panelManager.hudMeterAlpha > 0.01f) {
+            panelManager.hudMeterPanel.updateTextureIfReady()
+        }
 
         val curvature = prefs.panelCurvature
         if (curvature != lastCurvature || unitCurvedMesh == null) {
@@ -131,14 +149,66 @@ class VrSceneRenderer(
             // Wide curved canvas for Center Radial Wheel + Left D-Pad Wing + Right ABXY Wing
             cachedRadialMesh = CurvedPanelMesh(width = 1.96f, height = 0.98f, curvature = curvature * 0.35f)
             cachedToastBannerMesh = CurvedPanelMesh(width = 1.26f, height = 0.165f, curvature = curvature * 0.40f)
+            cachedHudMeterMesh = CurvedPanelMesh(width = 0.88f, height = 0.132f, curvature = curvature * 0.30f)
         }
 
-        if (cardboard.getHeadPose(headPos, headQuat)) {
-            GlUtils.quaternionToRotationMatrix(headQuat, headRotMat)
-            Matrix.setIdentityM(headViewMat, 0)
-            System.arraycopy(headRotMat, 0, headViewMat, 0, 16)
-        } else {
-            Matrix.setIdentityM(headViewMat, 0)
+        when (prefs.headFollowMode) {
+            HeadFollowMode.LOCKED -> {
+                Matrix.setIdentityM(headViewMat, 0)
+                followQuatInitialized = false
+            }
+            HeadFollowMode.FIXED -> {
+                followQuatInitialized = false
+                if (cardboard.getHeadPose(headPos, headQuat)) {
+                    GlUtils.quaternionToRotationMatrix(headQuat, headRotMat)
+                    System.arraycopy(headRotMat, 0, headViewMat, 0, 16)
+                } else {
+                    Matrix.setIdentityM(headViewMat, 0)
+                }
+            }
+            HeadFollowMode.SMOOTH_FOLLOW -> {
+                if (cardboard.getHeadPose(headPos, headQuat)) {
+                    if (!followQuatInitialized) {
+                        System.arraycopy(headQuat, 0, followQuat, 0, 4)
+                        followQuatInitialized = true
+                    } else {
+                        // Smoothly chase live head orientation
+                        var dot = followQuat[0] * headQuat[0] + followQuat[1] * headQuat[1] +
+                            followQuat[2] * headQuat[2] + followQuat[3] * headQuat[3]
+                        val sign = if (dot < 0f) -1f else 1f
+                        val t = (dtSec * 1.65f).coerceIn(0.01f, 0.25f)
+                        followQuat[0] += (headQuat[0] * sign - followQuat[0]) * t
+                        followQuat[1] += (headQuat[1] * sign - followQuat[1]) * t
+                        followQuat[2] += (headQuat[2] * sign - followQuat[2]) * t
+                        followQuat[3] += (headQuat[3] * sign - followQuat[3]) * t
+                        val norm = sqrt(
+                            followQuat[0] * followQuat[0] + followQuat[1] * followQuat[1] +
+                                followQuat[2] * followQuat[2] + followQuat[3] * followQuat[3]
+                        ).coerceAtLeast(1e-6f)
+                        followQuat[0] /= norm
+                        followQuat[1] /= norm
+                        followQuat[2] /= norm
+                        followQuat[3] /= norm
+                    }
+                    // relQuat = liveHead * inverse(followQuat)
+                    val ix = -followQuat[0]
+                    val iy = -followQuat[1]
+                    val iz = -followQuat[2]
+                    val iw = followQuat[3]
+                    val hx = headQuat[0]
+                    val hy = headQuat[1]
+                    val hz = headQuat[2]
+                    val hw = headQuat[3]
+                    relQuat[0] = hw * ix + hx * iw + hy * iz - hz * iy
+                    relQuat[1] = hw * iy - hx * iz + hy * iw + hz * ix
+                    relQuat[2] = hw * iz + hx * iy - hy * ix + hz * iw
+                    relQuat[3] = hw * iw - hx * ix - hy * iy - hz * iz
+                    GlUtils.quaternionToRotationMatrix(relQuat, headRotMat)
+                    System.arraycopy(headRotMat, 0, headViewMat, 0, 16)
+                } else {
+                    Matrix.setIdentityM(headViewMat, 0)
+                }
+            }
         }
 
         val accentRgb = panelManager.theme.getAccentGlRgb()
@@ -158,6 +228,9 @@ class VrSceneRenderer(
             drawStarfield(eyeViewMat, projMat)
             drawTiledPanels(visiblePanels, eyeViewMat, projMat, accentRgb)
             drawPersistentHudAndOverlays(eyeViewMat, projMat, accentRgb)
+            if (panelManager.showCalibrationGrid) {
+                drawCalibrationGrid(eyeFromHeadMat, projMat)
+            }
         }
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -340,21 +413,50 @@ class VrSceneRenderer(
             )
         }
 
-        // 3B. Floating 3D VR Toast Banner (just above Bottom Hint Bar)
+        // 3B. Floating 3D VR Toast Banner (elevated & forward so it never overlaps Bottom Hint Bar)
         if (panelManager.toastBannerAlpha > 0.01f && panelManager.toastBannerPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(
                 modelMat,
                 0,
                 0f,
-                currentHudBottomY + 0.165f * baseScale,
-                -(baseDist * 0.85f)
+                currentHudBottomY + 0.275f * baseScale,
+                -(baseDist * 0.80f)
             )
-            Matrix.rotateM(modelMat, 0, -6f, 1f, 0f, 0f)
+            Matrix.rotateM(modelMat, 0, -4f, 1f, 0f, 0f)
             Matrix.scaleM(modelMat, 0, baseScale, baseScale, baseScale)
             val m = cachedToastBannerMesh!!
             drawSinglePanelMesh(
                 panel = panelManager.toastBannerPanel,
+                mesh = m,
+                physWidth = m.width,
+                physHeight = m.height,
+                viewMat = viewMat,
+                projMat = projMat,
+                isFocused = false,
+                showCursor = false,
+                isPaused = false,
+                isOpaque = false,
+                texRot = 0,
+                accentRgb = accentRgb
+            )
+        }
+
+        // 3C. Real-Time Volume / Brightness HUD Progress Bar (always visible above Radial Wheel)
+        if (panelManager.hudMeterAlpha > 0.01f && panelManager.hudMeterPanel.glTextureId != 0) {
+            Matrix.setIdentityM(modelMat, 0)
+            Matrix.translateM(
+                modelMat,
+                0,
+                0f,
+                currentHudTopY - 0.155f * baseScale,
+                -(baseDist * 0.74f)
+            )
+            Matrix.rotateM(modelMat, 0, 5f, 1f, 0f, 0f)
+            Matrix.scaleM(modelMat, 0, baseScale, baseScale, baseScale)
+            val m = cachedHudMeterMesh!!
+            drawSinglePanelMesh(
+                panel = panelManager.hudMeterPanel,
                 mesh = m,
                 physWidth = m.width,
                 physHeight = m.height,
@@ -497,6 +599,47 @@ class VrSceneRenderer(
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 
+    private fun buildCalibrationGrid() {
+        val verts = ArrayList<Float>()
+        val z = -1.55f
+        val halfSpan = 1.60f
+        val steps = 12
+        for (i in -steps..steps) {
+            val v = (i.toFloat() / steps) * halfSpan
+            // Vertical line
+            verts.add(v); verts.add(-halfSpan); verts.add(z)
+            verts.add(v); verts.add(halfSpan); verts.add(z)
+            // Horizontal line
+            verts.add(-halfSpan); verts.add(v); verts.add(z)
+            verts.add(halfSpan); verts.add(v); verts.add(z)
+        }
+        gridVertexCount = verts.size / 3
+        val arr = FloatArray(verts.size) { verts[it] }
+        gridVertexBuffer = ByteBuffer.allocateDirect(arr.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(arr)
+                position(0)
+            }
+    }
+
+    private fun drawCalibrationGrid(eyeFromHead: FloatArray, projMat: FloatArray) {
+        val buf = gridVertexBuffer ?: return
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glUseProgram(gridProgram)
+        Matrix.multiplyMM(mvpMat, 0, projMat, 0, eyeFromHead, 0)
+        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(gridProgram, "uMvp"), 1, false, mvpMat, 0)
+        GLES30.glUniform4f(GLES30.glGetUniformLocation(gridProgram, "uColor"), 0.15f, 0.95f, 0.72f, 0.78f)
+        val aPos = GLES30.glGetAttribLocation(gridProgram, "aPos")
+        GLES30.glEnableVertexAttribArray(aPos)
+        GLES30.glVertexAttribPointer(aPos, 3, GLES30.GL_FLOAT, false, 0, buf)
+        GLES30.glLineWidth(2.5f)
+        GLES30.glDrawArrays(GLES30.GL_LINES, 0, gridVertexCount)
+        GLES30.glDisableVertexAttribArray(aPos)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+    }
+
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
     companion object {
@@ -504,6 +647,23 @@ class VrSceneRenderer(
         private const val LANDSCAPE_H = 0.97f
         private const val PORTRAIT_W = 0.84f
         private const val PORTRAIT_H = 1.49f
+
+        private const val GRID_VERTEX_SHADER = """#version 300 es
+            uniform mat4 uMvp;
+            in vec3 aPos;
+            void main() {
+                gl_Position = uMvp * vec4(aPos, 1.0);
+            }
+        """
+
+        private const val GRID_FRAGMENT_SHADER = """#version 300 es
+            precision mediump float;
+            uniform vec4 uColor;
+            out vec4 fragColor;
+            void main() {
+                fragColor = uColor;
+            }
+        """
 
         private const val STAR_VERTEX_SHADER = """#version 300 es
             uniform mat4 uMvp;

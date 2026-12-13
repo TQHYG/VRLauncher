@@ -104,6 +104,7 @@ class VrSpaceActivity : AppCompatActivity() {
         gamepadMapping = GamepadMapping(this)
         privilegeManager = PrivilegeManager(this)
         cardboard = CardboardNative(this)
+        cardboard.applyOpticsFromPrefs(prefs)
 
         panelManager = PanelManager(
             context = this,
@@ -117,6 +118,9 @@ class VrSpaceActivity : AppCompatActivity() {
             },
             onExitVr = {
                 runOnUiThread { finish() }
+            },
+            onApplyWindowBrightness = { pct ->
+                runOnUiThread { applyWindowBrightness(pct) }
             }
         )
 
@@ -225,6 +229,8 @@ class VrSpaceActivity : AppCompatActivity() {
         leaseHandler.removeCallbacks(toastLeaseRunnable)
         leaseHandler.post(toastLeaseRunnable)
 
+        cardboard.applyOpticsFromPrefs(prefs)
+        applyWindowBrightness(prefs.vrBrightnessPct)
         cardboard.resume()
         glSurfaceView.onResume()
         if (privilegeManager.service != null) {
@@ -269,6 +275,12 @@ class VrSpaceActivity : AppCompatActivity() {
             return true
         }
         return super.dispatchGenericMotionEvent(ev)
+    }
+
+    private fun applyWindowBrightness(pct: Int) {
+        val lp = window.attributes
+        lp.screenBrightness = (pct / 100f).coerceIn(0.02f, 1.0f)
+        window.attributes = lp
     }
 
     private fun enterImmersiveFullscreen() {

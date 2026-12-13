@@ -1,6 +1,7 @@
 package com.tqhyg.vrlauncher.vr
 
 import android.content.Context
+import com.tqhyg.vrlauncher.data.VrPreferences
 
 /**
  * JNI wrapper around Google Cardboard OSS SDK (libGfxPluginCardboard.so).
@@ -8,6 +9,7 @@ import android.content.Context
 class CardboardNative(context: Context) {
 
     private var handle: Long = 0L
+    private val displayYdpi: Float = context.resources.displayMetrics.ydpi.takeIf { it > 100f } ?: 440f
 
     init {
         handle = nativeCreate(context)
@@ -15,6 +17,21 @@ class CardboardNative(context: Context) {
 
     fun onSurfaceChanged(width: Int, height: Int) {
         if (handle != 0L) nativeOnSurfaceChanged(handle, width, height)
+    }
+
+    fun applyOpticsFromPrefs(prefs: VrPreferences) {
+        if (handle == 0L) return
+        nativeSetOpticsParams(
+            handle = handle,
+            useCustom = prefs.useCustomOptics,
+            ipdMm = prefs.opticsIpdMm,
+            screenToLensMm = prefs.opticsScreenToLensMm,
+            k1 = prefs.opticsDistortionK1,
+            k2 = prefs.opticsDistortionK2,
+            verticalOffsetMm = prefs.opticsVerticalOffsetMm,
+            viewportScale = prefs.opticsViewportScale,
+            ydpi = displayYdpi
+        )
     }
 
     fun pause() {
@@ -59,6 +76,17 @@ class CardboardNative(context: Context) {
     private external fun nativeCreate(context: Context): Long
     private external fun nativeDestroy(handle: Long)
     private external fun nativeOnSurfaceChanged(handle: Long, width: Int, height: Int)
+    private external fun nativeSetOpticsParams(
+        handle: Long,
+        useCustom: Boolean,
+        ipdMm: Float,
+        screenToLensMm: Float,
+        k1: Float,
+        k2: Float,
+        verticalOffsetMm: Float,
+        viewportScale: Float,
+        ydpi: Float
+    )
     private external fun nativePause(handle: Long)
     private external fun nativeResume(handle: Long)
     private external fun nativeRecenter(handle: Long)
@@ -90,8 +118,6 @@ class CardboardNative(context: Context) {
         }
 
         fun launchQrCodeScanner() {
-            // Static helper invokes native CardboardQrCode_scanQrCodeAndSaveDeviceParams()
-            // Requires Cardboard_initializeAndroid to have been called first.
             nativeScanQrCodeStatic()
         }
 

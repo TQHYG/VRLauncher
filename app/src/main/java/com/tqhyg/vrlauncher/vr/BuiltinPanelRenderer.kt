@@ -589,6 +589,10 @@ class BuiltinPanelRenderer(
 
     fun renderSettings(
         panel: VrPanel,
+        showCalibrationGrid: Boolean,
+        onToggleCalibrationGrid: () -> Unit,
+        onSaveOpticsPreset: () -> Unit,
+        onLoadOpticsPreset: () -> Unit,
         onSettingsChanged: () -> Unit,
         onImePolicyChanged: (Int) -> Unit,
         onScanCardboardQr: () -> Unit
@@ -613,6 +617,60 @@ class BuiltinPanelRenderer(
             val curBackendIdx = backends.indexOf(prefs.privilegeBackend)
 
             val rows = listOf(
+                SettingRow(
+                    "光学参数来源",
+                    if (prefs.useCustomOptics) "自定义手动校准" else "Cardboard 二维码",
+                    { prefs.useCustomOptics = !prefs.useCustomOptics; onSettingsChanged() },
+                    { prefs.useCustomOptics = !prefs.useCustomOptics; onSettingsChanged() }
+                ),
+                SettingRow(
+                    "畸变校准网格图",
+                    if (showCalibrationGrid) "已开启（调直网格）" else "已关闭",
+                    { onToggleCalibrationGrid() },
+                    { onToggleCalibrationGrid() }
+                ),
+                SettingRow(
+                    "瞳距 IPD (55–75 mm)",
+                    String.format("%.1f mm", prefs.opticsIpdMm),
+                    { prefs.useCustomOptics = true; prefs.opticsIpdMm = prefs.opticsIpdMm - 0.5f; onSettingsChanged() },
+                    { prefs.useCustomOptics = true; prefs.opticsIpdMm = prefs.opticsIpdMm + 0.5f; onSettingsChanged() }
+                ),
+                SettingRow(
+                    "垂直中心偏移 (-10..+10 mm)",
+                    String.format("%+.1f mm", prefs.opticsVerticalOffsetMm),
+                    { prefs.opticsVerticalOffsetMm = prefs.opticsVerticalOffsetMm - 0.5f; onSettingsChanged() },
+                    { prefs.opticsVerticalOffsetMm = prefs.opticsVerticalOffsetMm + 0.5f; onSettingsChanged() }
+                ),
+                SettingRow(
+                    "桶形畸变 k1",
+                    String.format("%.2f", prefs.opticsDistortionK1),
+                    { prefs.useCustomOptics = true; prefs.opticsDistortionK1 = prefs.opticsDistortionK1 - 0.02f; onSettingsChanged() },
+                    { prefs.useCustomOptics = true; prefs.opticsDistortionK1 = prefs.opticsDistortionK1 + 0.02f; onSettingsChanged() }
+                ),
+                SettingRow(
+                    "桶形畸变 k2",
+                    String.format("%.2f", prefs.opticsDistortionK2),
+                    { prefs.useCustomOptics = true; prefs.opticsDistortionK2 = prefs.opticsDistortionK2 - 0.02f; onSettingsChanged() },
+                    { prefs.useCustomOptics = true; prefs.opticsDistortionK2 = prefs.opticsDistortionK2 + 0.02f; onSettingsChanged() }
+                ),
+                SettingRow(
+                    "屏镜距离 (30–65 mm)",
+                    String.format("%.0f mm", prefs.opticsScreenToLensMm),
+                    { prefs.useCustomOptics = true; prefs.opticsScreenToLensMm = prefs.opticsScreenToLensMm - 1.0f; onSettingsChanged() },
+                    { prefs.useCustomOptics = true; prefs.opticsScreenToLensMm = prefs.opticsScreenToLensMm + 1.0f; onSettingsChanged() }
+                ),
+                SettingRow(
+                    "视口缩放 (75%–100%)",
+                    String.format("%.0f%%", prefs.opticsViewportScale * 100f),
+                    { prefs.opticsViewportScale = prefs.opticsViewportScale - 0.02f; onSettingsChanged() },
+                    { prefs.opticsViewportScale = prefs.opticsViewportScale + 0.02f; onSettingsChanged() }
+                ),
+                SettingRow(
+                    "屏幕跟随模式",
+                    prefs.headFollowMode.shortLabel,
+                    { prefs.headFollowMode = prefs.headFollowMode.next(); onSettingsChanged() },
+                    { prefs.headFollowMode = prefs.headFollowMode.next(); onSettingsChanged() }
+                ),
                 SettingRow(
                     "虚拟屏分辨率",
                     prefs.currentResolutionTier.label,
@@ -741,9 +799,22 @@ class BuiltinPanelRenderer(
                 y += rowH + 10f
             }
 
-            val qrRect = RectF(36f, y + 6f, panel.widthPx - 36f, y + 72f)
+            val halfW = (panel.widthPx - 84f) / 2f
+            val savePresetRect = RectF(36f, y + 6f, 36f + halfW, y + 68f)
+            val saveIdx = regions.size
+            regions.add(ClickableRegion("save_optics_preset", savePresetRect, 0, rows.size, null, onSaveOpticsPreset))
+            drawStyledButton(canvas, savePresetRect, "保存为「我的盒子预设」", saveIdx == selected, theme.accentColor, true)
+
+            val loadPresetRect = RectF(48f + halfW, y + 6f, panel.widthPx - 36f, y + 68f)
+            val loadIdx = regions.size
+            regions.add(ClickableRegion("load_optics_preset", loadPresetRect, 1, rows.size, null, onLoadOpticsPreset))
+            val loadLabel = if (prefs.hasSavedOpticsPreset) "加载「我的盒子预设」" else "加载预设（未保存）"
+            drawStyledButton(canvas, loadPresetRect, loadLabel, loadIdx == selected, Color.argb(235, 226, 232, 240), false)
+            y += 76f
+
+            val qrRect = RectF(36f, y + 4f, panel.widthPx - 36f, y + 68f)
             val qrIdx = regions.size
-            regions.add(ClickableRegion("scan_cardboard_qr", qrRect, 0, rows.size, null, onScanCardboardQr))
+            regions.add(ClickableRegion("scan_cardboard_qr", qrRect, 0, rows.size + 1, null, onScanCardboardQr))
             drawStyledButton(canvas, qrRect, "扫描 Google Cardboard 眼镜参数二维码", qrIdx == selected, theme.accentColor, true)
             canvas.restore()
 
@@ -1223,13 +1294,112 @@ class BuiltinPanelRenderer(
         return result
     }
 
+    // ==================== 6C. REAL-TIME HUD PROGRESS METER (VOLUME / BRIGHTNESS) ====================
+
+    fun renderHudMeter(
+        panel: VrPanel,
+        kind: String,
+        pct: Int,
+        alpha: Float
+    ) {
+        val surface = panel.surface ?: return
+        val canvas = runCatching { surface.lockHardwareCanvas() }.getOrNull() ?: return
+        try {
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            val clampedAlpha = alpha.coerceIn(0f, 1f)
+            if (clampedAlpha <= 0.01f) return
+
+            val aInt = (clampedAlpha * 255f).toInt().coerceIn(0, 255)
+            val isBright = kind == "brightness"
+            val accent = if (isBright) 0xFFFFB74D.toInt() else theme.accentColor
+
+            val rect = RectF(16f, 12f, panel.widthPx - 16f, panel.heightPx - 12f)
+            fillPaint.color = Color.argb(
+                ((Color.alpha(theme.hudBarBg) * clampedAlpha).toInt()).coerceIn(0, 245),
+                Color.red(theme.hudBarBg),
+                Color.green(theme.hudBarBg),
+                Color.blue(theme.hudBarBg)
+            )
+            canvas.drawRoundRect(rect, 44f, 44f, fillPaint)
+
+            strokePaint.color = Color.argb(
+                (aInt * 0.85f).toInt().coerceIn(0, 255),
+                Color.red(accent),
+                Color.green(accent),
+                Color.blue(accent)
+            )
+            strokePaint.strokeWidth = 3f
+            canvas.drawRoundRect(rect, 44f, 44f, strokePaint)
+
+            val cy = rect.centerY()
+            val iconCol = Color.argb(aInt, Color.red(accent), Color.green(accent), Color.blue(accent))
+
+            // Left icon (Sun for brightness, Speaker for volume)
+            if (isBright) {
+                val ix = rect.left + 50f
+                fillPaint.color = iconCol
+                canvas.drawCircle(ix, cy, 10f, fillPaint)
+                strokePaint.color = iconCol
+                strokePaint.strokeWidth = 3f
+                for (k in 0 until 8) {
+                    val ang = k * (PI / 4.0)
+                    val x1 = ix + (14.5 * cos(ang)).toFloat()
+                    val y1 = cy + (14.5 * sin(ang)).toFloat()
+                    val x2 = ix + (20.0 * cos(ang)).toFloat()
+                    val y2 = cy + (20.0 * sin(ang)).toFloat()
+                    canvas.drawLine(x1, y1, x2, y2, strokePaint)
+                }
+            } else {
+                drawVolumeIcon(canvas, rect.left + 44f, cy, 15f, iconCol, pct > 50)
+            }
+
+            // Label
+            labelPaint.color = Color.argb(
+                aInt,
+                Color.red(theme.textPrimary),
+                Color.green(theme.textPrimary),
+                Color.blue(theme.textPrimary)
+            )
+            val title = if (isBright) "亮度" else "音量"
+            canvas.drawText(title, rect.left + 84f, cy + 9f, labelPaint)
+
+            // Progress track & filled bar
+            val trackLeft = rect.left + 158f
+            val trackRight = rect.right - 108f
+            val trackH = 18f
+            val trackRect = RectF(trackLeft, cy - trackH / 2f, trackRight, cy + trackH / 2f)
+            fillPaint.color = Color.argb((aInt * 0.35f).toInt(), 148, 163, 184)
+            canvas.drawRoundRect(trackRect, 9f, 9f, fillPaint)
+
+            val frac = (pct.coerceIn(0, 100) / 100f)
+            val fillRight = (trackLeft + (trackRight - trackLeft) * frac).coerceAtLeast(trackLeft + if (pct > 0) 14f else 0f)
+            if (pct > 0) {
+                fillPaint.color = iconCol
+                canvas.drawRoundRect(RectF(trackLeft, cy - trackH / 2f, fillRight, cy + trackH / 2f), 9f, 9f, fillPaint)
+                fillPaint.color = Color.argb(aInt, 255, 255, 255)
+                canvas.drawCircle(fillRight, cy, 12f, fillPaint)
+            }
+
+            // Right percentage text
+            val pctStr = "$pct%"
+            labelPaint.color = iconCol
+            val pw = labelPaint.measureText(pctStr)
+            canvas.drawText(pctStr, rect.right - 28f - pw, cy + 9f, labelPaint)
+        } finally {
+            surface.unlockCanvasAndPost(canvas)
+            panel.hasNewFrame = true
+            panel.needsCanvasRedraw = false
+        }
+    }
+
     // ==================== 7. WIDE LT RADIAL WHEEL + LEFT D-PAD WING + RIGHT ABXY WING ====================
 
     fun renderRadialWheel(
         panel: VrPanel,
         selectedIndex: Int,
         fav1Label: String,
-        fav2Label: String
+        fav2Label: String,
+        followModeShortLabel: String
     ) {
         val surface = panel.surface ?: return
         val canvas = runCatching { surface.lockHardwareCanvas() }.getOrNull() ?: return
@@ -1308,7 +1478,7 @@ class BuiltinPanelRenderer(
                 Pair("switcher", "应用切换器"),
                 Pair("keyboard", "软键盘"),
                 Pair("control", "控制中心"),
-                Pair("overview", "全景概览"),
+                Pair("overview", followModeShortLabel),
                 Pair("recenter", "视角回正"),
                 Pair("fav2", fav2Label)
             )

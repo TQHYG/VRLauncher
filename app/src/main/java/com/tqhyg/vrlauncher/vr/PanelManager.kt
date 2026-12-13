@@ -36,7 +36,8 @@ class PanelManager(
     val theme: VrTheme,
     private val privilegeManager: PrivilegeManager,
     private val onScanCardboardQr: () -> Unit,
-    private val onExitVr: () -> Unit
+    private val onExitVr: () -> Unit,
+    private val onApplyWindowBrightness: (Int) -> Unit
 ) {
     val builtinRenderer = BuiltinPanelRenderer(prefs, theme)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -53,6 +54,7 @@ class PanelManager(
     val softKeyboardPanel = VrPanel("hud_soft_keyboard", PanelType.SOFT_KEYBOARD, "软键盘", 1280, 500)
     val radialWheelPanel = VrPanel("hud_radial_wheel", PanelType.RADIAL_WHEEL, "快捷轮盘", 1680, 840)
     val toastBannerPanel = VrPanel("hud_toast_banner", PanelType.TOAST_BANNER, "Toast浮条", 1120, 148)
+    val hudMeterPanel = VrPanel("hud_meter", PanelType.HUD_METER, "实时进度条", 760, 112)
 
     /** All recent/running 3rd-party app panels (includes active, paused, and self-exited Recents cards). */
     val thirdPartyPanels = CopyOnWriteArrayList<VrPanel>()
@@ -121,6 +123,19 @@ class PanelManager(
 
     @Volatile
     var toastBannerAlpha: Float = 0f
+        private set
+
+    @Volatile
+    var showCalibrationGrid: Boolean = false
+
+    @Volatile
+    private var hudMeterKind: String = "volume"
+    @Volatile
+    private var hudMeterPct: Int = 50
+    @Volatile
+    private var hudMeterExpireMs: Long = 0L
+    @Volatile
+    var hudMeterAlpha: Float = 0f
         private set
 
     @Volatile
@@ -326,13 +341,27 @@ class PanelManager(
             }
             3 -> toggleSoftKeyboard()
             4 -> toggleControlCenter()
-            5 -> toggleOverview()
+            5 -> cycleHeadFollowMode()
             6 -> {
                 onRecenterView()
                 showToast("视角已回正")
             }
             7 -> launchFavoriteSlot(2)
         }
+    }
+
+    fun cycleHeadFollowMode() {
+        prefs.headFollowMode = prefs.headFollowMode.next()
+        radialWheelPanel.needsCanvasRedraw = true
+        settingsPanel.needsCanvasRedraw = true
+        showToast("视角模式：${prefs.headFollowMode.shortLabel}")
+    }
+
+    fun showLiveMeter(kind: String, pct: Int) {
+        hudMeterKind = kind
+        hudMeterPct = pct.coerceIn(0, 100)
+        hudMeterExpireMs = System.currentTimeMillis() + 1700L
+        hudMeterPanel.needsCanvasRedraw = true
     }
 
     fun adjustPanelDistance(delta: Float) {
@@ -357,7 +386,7 @@ class PanelManager(
             runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0) }
         }
         controlCenterPanel.needsCanvasRedraw = true
-        showToast("媒体音量：$clamped%")
+        showLiveMeter("volume", clamped)
     }
 
     fun adjustMediaVolumeByPercent(deltaPct: Int) {
@@ -366,13 +395,12 @@ class PanelManager(
     }
 
     fun adjustBrightnessByStep(delta: Int) {
-        brightnessLevel = (readSystemBrightness() + delta).coerceIn(15, 255)
-        val pct = ((brightnessLevel / 255f) * 100f).roundToInt()
-        val levelToSet = brightnessLevel
-        Thread {
-            runCatching { privilegeManager.service?.setBrightness(levelToSet) }
-        }.start()
-        showToast("屏幕亮度：$pct%")
+        val stepPct = if (delta >= 0) 5 else -5
+        val nextPct = (prefs.vrBrightnessPct + stepPct).coerceIn(5, 100)
+        prefs.vrBrightnessPct = nextPct
+        brightnessLevel = ((nextPct / 100f) * 255f).roundToInt().coerceIn(12, 255)
+        onApplyWindowBrightness(nextPct)
+        showLiveMeter("brightness", nextPct)
     }
 
     private fun readSystemMediaVolumePct(): Int {
@@ -547,7 +575,7 @@ class PanelManager(
     fun processGlInitializations() {
         listOf(
             appListPanel, appSwitcherPanel, settingsPanel, controlCenterPanel,
-            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel, radialWheelPanel, toastBannerPanel
+            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel, radialWheelPanel, toastBannerPanel, hudMeterPanel
         ).forEach {
             it.initGlSurfaceOnRenderThread()
         }
@@ -708,6 +736,24 @@ class PanelManager(
         if (settingsPanel.needsCanvasRedraw) {
             builtinRenderer.renderSettings(
                 panel = settingsPanel,
+                showCalibrationGrid = showCalibrationGrid,
+                onToggleCalibrationGrid = {
+                    showCalibrationGrid = !showCalibrationGrid
+                    settingsPanel.needsCanvasRedraw = true
+                },
+                onSaveOpticsPreset = {
+                    prefs.saveCustomOpticsPreset()
+                    settingsPanel.needsCanvasRedraw = true
+                    showToast("已保存为「我的盒子预设」")
+                },
+                onLoadOpticsPreset = {
+                    if (prefs.loadCustomOpticsPreset()) {
+                        settingsPanel.needsCanvasRedraw = true
+                        showToast("已加载「我的盒子预设」")
+                    } else {
+                        showToast("尚未保存盒子预设")
+                    }
+                },
                 onSettingsChanged = {
                     enforceConcurrencyLimit(reservingOneSlot = false)
                     updateLayoutTargets()
@@ -805,12 +851,21 @@ class PanelManager(
                 alpha = toastBannerAlpha
             )
         }
+        if (hudMeterPanel.needsCanvasRedraw) {
+            builtinRenderer.renderHudMeter(
+                panel = hudMeterPanel,
+                kind = hudMeterKind,
+                pct = hudMeterPct,
+                alpha = hudMeterAlpha
+            )
+        }
         if (showRadialWheel && radialWheelPanel.needsCanvasRedraw) {
             builtinRenderer.renderRadialWheel(
                 panel = radialWheelPanel,
                 selectedIndex = radialWheelSelectedIndex,
                 fav1Label = findFavoriteLabel(1),
-                fav2Label = findFavoriteLabel(2)
+                fav2Label = findFavoriteLabel(2),
+                followModeShortLabel = prefs.headFollowMode.shortLabel
             )
         }
     }
@@ -940,6 +995,7 @@ class PanelManager(
             panel.currentLandscapeFactor += (panel.targetLandscapeFactor - panel.currentLandscapeFactor) * rotAlpha
         }
         stepToastBannerAnimation(dtSec)
+        stepHudMeterAnimation(dtSec)
     }
 
     private fun stepToastBannerAnimation(dtSec: Float) {
@@ -985,6 +1041,21 @@ class PanelManager(
         }
     }
 
+    private fun stepHudMeterAnimation(dtSec: Float) {
+        val now = System.currentTimeMillis()
+        val shouldShow = now < hudMeterExpireMs
+        val target = if (shouldShow) 1f else 0f
+        val prev = hudMeterAlpha
+        val speed = if (shouldShow) 16f else 7.5f
+        hudMeterAlpha += (target - hudMeterAlpha) * (dtSec * speed).coerceIn(0.06f, 1f)
+        if (kotlin.math.abs(hudMeterAlpha - target) < 0.015f) {
+            hudMeterAlpha = target
+        }
+        if (kotlin.math.abs(hudMeterAlpha - prev) > 0.008f) {
+            hudMeterPanel.needsCanvasRedraw = true
+        }
+    }
+
     fun markAllBuiltinDirty() {
         appListPanel.needsCanvasRedraw = true
         appSwitcherPanel.needsCanvasRedraw = true
@@ -995,6 +1066,7 @@ class PanelManager(
         softKeyboardPanel.needsCanvasRedraw = true
         radialWheelPanel.needsCanvasRedraw = true
         toastBannerPanel.needsCanvasRedraw = true
+        hudMeterPanel.needsCanvasRedraw = true
     }
 
     fun showToast(message: String) {
@@ -1083,7 +1155,7 @@ class PanelManager(
         privilegeManager.disconnect(releaseDisplaysKeepApps = true)
         listOf(
             appListPanel, appSwitcherPanel, settingsPanel, controlCenterPanel,
-            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel, radialWheelPanel, toastBannerPanel
+            topStatusBarPanel, bottomHintBarPanel, softKeyboardPanel, radialWheelPanel, toastBannerPanel, hudMeterPanel
         ).forEach {
             it.releaseGlSurface()
         }

@@ -41,6 +41,13 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var tvScale: TextView
     private lateinit var tvCurvature: TextView
     private lateinit var tvSensitivity: TextView
+    private lateinit var tvFollowMode: TextView
+    private lateinit var tvIpd: TextView
+    private lateinit var tvVertOffset: TextView
+    private lateinit var tvK1: TextView
+    private lateinit var tvK2: TextView
+    private lateinit var tvScreenToLens: TextView
+    private lateinit var tvViewportScale: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -152,7 +159,82 @@ class SettingsActivity : AppCompatActivity() {
         })
         content.addView(vrCard)
 
-        // 4. System & Cardboard
+        // 4. Optics & VR Headset Calibration
+        content.addView(makeSectionTitle("光学与 VR 盒子校准"))
+        val (optCard, optBox) = makeCard()
+        optBox.addView(makeSwitch("启用自定义光学参数（适配无二维码 VR 盒）", prefs.useCustomOptics) { checked ->
+            prefs.useCustomOptics = checked
+            refreshLabels()
+        }.apply { setPadding(0, dp(4), 0, dp(6)) })
+
+        tvIpd = makeBodyText("", secondary = true)
+        optBox.addView(tvIpd)
+        optBox.addView(makeSlider(55f, 75f, 0.5f, prefs.opticsIpdMm) { v ->
+            prefs.useCustomOptics = true
+            prefs.opticsIpdMm = v
+            refreshLabels()
+        })
+
+        tvVertOffset = makeBodyText("", secondary = true)
+        optBox.addView(tvVertOffset)
+        optBox.addView(makeSlider(-10f, 10f, 0.5f, prefs.opticsVerticalOffsetMm) { v ->
+            prefs.opticsVerticalOffsetMm = v
+            refreshLabels()
+        })
+
+        tvK1 = makeBodyText("", secondary = true)
+        optBox.addView(tvK1)
+        optBox.addView(makeSlider(0f, 80f, 2f, kotlin.math.round(prefs.opticsDistortionK1 * 100f / 2f) * 2f) { v ->
+            prefs.useCustomOptics = true
+            prefs.opticsDistortionK1 = v / 100f
+            refreshLabels()
+        })
+
+        tvK2 = makeBodyText("", secondary = true)
+        optBox.addView(tvK2)
+        optBox.addView(makeSlider(0f, 80f, 2f, kotlin.math.round(prefs.opticsDistortionK2 * 100f / 2f) * 2f) { v ->
+            prefs.useCustomOptics = true
+            prefs.opticsDistortionK2 = v / 100f
+            refreshLabels()
+        })
+
+        tvScreenToLens = makeBodyText("", secondary = true)
+        optBox.addView(tvScreenToLens)
+        optBox.addView(makeSlider(30f, 65f, 1f, kotlin.math.round(prefs.opticsScreenToLensMm)) { v ->
+            prefs.useCustomOptics = true
+            prefs.opticsScreenToLensMm = v
+            refreshLabels()
+        })
+
+        tvViewportScale = makeBodyText("", secondary = true)
+        optBox.addView(tvViewportScale)
+        optBox.addView(makeSlider(75f, 100f, 1f, kotlin.math.round(prefs.opticsViewportScale * 100f)) { v ->
+            prefs.opticsViewportScale = v / 100f
+            refreshLabels()
+        })
+
+        tvFollowMode = TextView(this)
+        optBox.addView(makeOptionRow("屏幕跟随模式", tvFollowMode, "切换") {
+            prefs.headFollowMode = prefs.headFollowMode.next()
+            refreshLabels()
+        })
+
+        optBox.addView(makeFilledButton("保存当前参数为「我的盒子预设」") {
+            prefs.saveCustomOpticsPreset()
+            Toast.makeText(this, "已保存为「我的盒子预设」", Toast.LENGTH_SHORT).show()
+        })
+        optBox.addView(makeOutlinedButton("加载「我的盒子预设」") {
+            if (prefs.loadCustomOpticsPreset()) {
+                Toast.makeText(this, "已加载「我的盒子预设」，重新打开设置页生效滑条", Toast.LENGTH_SHORT).show()
+                recreate()
+            } else {
+                Toast.makeText(this, "尚未保存过自定义预设", Toast.LENGTH_SHORT).show()
+            }
+        })
+        optBox.addView(makeBodyText("提示：在 VR 内按 X 翻转到设置背面，可开启「畸变校准网格图」边看网格边实时微调", secondary = true))
+        content.addView(optCard)
+
+        // 5. System & Cardboard
         content.addView(makeSectionTitle("系统与 Cardboard"))
         val (sysCard, sysBox) = makeCard()
         tvPrivBackend = TextView(this)
@@ -193,5 +275,12 @@ class SettingsActivity : AppCompatActivity() {
         tvScale.text = String.format("面板缩放：%.0f%%", prefs.panelScale * 100f)
         tvCurvature.text = String.format("曲面弧度：%.2f", prefs.panelCurvature)
         tvPrivBackend.text = prefs.privilegeBackend.label
+        tvFollowMode.text = prefs.headFollowMode.label
+        tvIpd.text = String.format("瞳距 / 镜片中心距 (IPD)：%.1f mm", prefs.opticsIpdMm)
+        tvVertOffset.text = String.format("垂直中心偏移：%+.1f mm", prefs.opticsVerticalOffsetMm)
+        tvK1.text = String.format("桶形畸变系数 k1：%.2f", prefs.opticsDistortionK1)
+        tvK2.text = String.format("桶形畸变系数 k2：%.2f", prefs.opticsDistortionK2)
+        tvScreenToLens.text = String.format("屏镜距离：%.0f mm", prefs.opticsScreenToLensMm)
+        tvViewportScale.text = String.format("视口整体缩放：%.0f%%", prefs.opticsViewportScale * 100f)
     }
 }
