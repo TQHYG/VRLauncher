@@ -240,10 +240,10 @@ Java_com_tqhyg_vrlauncher_vr_CardboardNative_nativeSetDisplayRefreshRate(
     // High-refresh prediction window: ~1.55x frame period (e.g. ~12.9ms @120Hz, ~17.2ms @90Hz, ~25.8ms @60Hz)
     // Avoids the old 50ms overshoot that amplified MEMS gyro noise into micro-jitter on 90/120Hz OLEDs.
     const double frame_ns = 1000000000.0 / static_cast<double>(hz);
-    ctx->prediction_time_ns = std::clamp(
+    ctx->prediction_time_ns = std::clamp<int64_t>(
         static_cast<int64_t>(std::llround(frame_ns * 1.55)),
-        11000000LL,
-        32000000LL);
+        INT64_C(11000000),
+        INT64_C(32000000));
 
     // Match low-pass filter cutoff to refresh rate (20Hz @60Hz, 25Hz @90Hz, 34Hz @120Hz, capped at 38Hz)
     const int cutoff_hz = std::clamp(static_cast<int>(std::lround(hz * 0.28f)), 20, 38);
