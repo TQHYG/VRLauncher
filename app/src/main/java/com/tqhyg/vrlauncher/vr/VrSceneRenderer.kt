@@ -6,16 +6,20 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.tqhyg.vrlauncher.data.HeadFollowMode
 import com.tqhyg.vrlauncher.data.VrPreferences
+import com.tqhyg.vrlauncher.input.XboxInputController
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import kotlin.math.sqrt
-import com.tqhyg.vrlauncher.input.XboxInputController
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * OpenGL ES 3.0 stereo VR renderer powered by Google Cardboard OSS SDK.
@@ -57,7 +61,9 @@ class VrSceneRenderer(
     private var currentHudBottomY = -0.63f
 
     private val headPos = FloatArray(3)
-    private val headQuat = FloatArray(4)
+    private val rawHeadQuat = FloatArray(4)
+    private val filteredHeadQuat = floatArrayOf(0f, 0f, 0f, 1f)
+    private var filteredHeadInitialized = false
     private val followQuat = floatArrayOf(0f, 0f, 0f, 1f)
     private var followQuatInitialized = false
     private val relQuat = FloatArray(4)
@@ -71,6 +77,8 @@ class VrSceneRenderer(
     private val mvpMat = FloatArray(16)
 
     private var lastFrameNs = System.nanoTime()
+    private var fpsWindowStartNs = System.nanoTime()
+    private var fpsWindowFrames = 0
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glClearColor(0.01f, 0.02f, 0.05f, 1.0f)
@@ -99,6 +107,22 @@ class VrSceneRenderer(
         val nowNs = System.nanoTime()
         val dtSec = ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
         lastFrameNs = nowNs
+
+        // Live VR & Focused-App FPS sampling (~500ms window)
+        fpsWindowFrames++
+        val fpsElapsedNs = nowNs - fpsWindowStartNs
+        if (fpsElapsedNs >= 500_000_000L) {
+            val vrFps = ((fpsWindowFrames * 1_000_000_000.0) / fpsElapsedNs).roundToInt().coerceAtLeast(1)
+            fpsWindowFrames = 0
+            fpsWindowStartNs = nowNs
+            val focusedPanel = panelManager.getFocusedPanel()
+            val appFps = if (focusedPanel.type == PanelType.THIRD_PARTY_APP) {
+                focusedPanel.sampleAppFps(nowNs)
+            } else {
+                -1
+            }
+            panelManager.updateLiveFps(vrFps, appFps)
+        }
 
         cardboard.applyOpticsFromPrefs(prefs)
         inputController.tick(dtSec)
@@ -146,7 +170,6 @@ class VrSceneRenderer(
             cachedTopBarMesh = CurvedPanelMesh(width = 1.50f, height = 0.125f, curvature = curvature * 0.45f)
             cachedBottomBarMesh = CurvedPanelMesh(width = 1.66f, height = 0.115f, curvature = curvature * 0.45f)
             cachedKeyboardMesh = CurvedPanelMesh(width = 1.42f, height = 0.55f, curvature = curvature * 0.4f)
-            // Wide curved canvas for Center Radial Wheel + Left D-Pad Wing + Right ABXY Wing
             cachedRadialMesh = CurvedPanelMesh(width = 1.96f, height = 0.98f, curvature = curvature * 0.35f)
             cachedToastBannerMesh = CurvedPanelMesh(width = 1.26f, height = 0.165f, curvature = curvature * 0.40f)
             cachedHudMeterMesh = CurvedPanelMesh(width = 0.88f, height = 0.132f, curvature = curvature * 0.30f)
@@ -156,31 +179,33 @@ class VrSceneRenderer(
             HeadFollowMode.LOCKED -> {
                 Matrix.setIdentityM(headViewMat, 0)
                 followQuatInitialized = false
+                filteredHeadInitialized = false
             }
             HeadFollowMode.FIXED -> {
                 followQuatInitialized = false
-                if (cardboard.getHeadPose(headPos, headQuat)) {
-                    GlUtils.quaternionToRotationMatrix(headQuat, headRotMat)
+                if (cardboard.getHeadPose(headPos, rawHeadQuat)) {
+                    applyAdaptiveAntiJitterFilter(rawHeadQuat, dtSec)
+                    GlUtils.quaternionToRotationMatrix(filteredHeadQuat, headRotMat)
                     System.arraycopy(headRotMat, 0, headViewMat, 0, 16)
                 } else {
                     Matrix.setIdentityM(headViewMat, 0)
                 }
             }
             HeadFollowMode.SMOOTH_FOLLOW -> {
-                if (cardboard.getHeadPose(headPos, headQuat)) {
+                if (cardboard.getHeadPose(headPos, rawHeadQuat)) {
+                    applyAdaptiveAntiJitterFilter(rawHeadQuat, dtSec)
                     if (!followQuatInitialized) {
-                        System.arraycopy(headQuat, 0, followQuat, 0, 4)
+                        System.arraycopy(filteredHeadQuat, 0, followQuat, 0, 4)
                         followQuatInitialized = true
                     } else {
-                        // Smoothly chase live head orientation
-                        var dot = followQuat[0] * headQuat[0] + followQuat[1] * headQuat[1] +
-                            followQuat[2] * headQuat[2] + followQuat[3] * headQuat[3]
+                        val dot = followQuat[0] * filteredHeadQuat[0] + followQuat[1] * filteredHeadQuat[1] +
+                            followQuat[2] * filteredHeadQuat[2] + followQuat[3] * filteredHeadQuat[3]
                         val sign = if (dot < 0f) -1f else 1f
                         val t = (dtSec * 1.65f).coerceIn(0.01f, 0.25f)
-                        followQuat[0] += (headQuat[0] * sign - followQuat[0]) * t
-                        followQuat[1] += (headQuat[1] * sign - followQuat[1]) * t
-                        followQuat[2] += (headQuat[2] * sign - followQuat[2]) * t
-                        followQuat[3] += (headQuat[3] * sign - followQuat[3]) * t
+                        followQuat[0] += (filteredHeadQuat[0] * sign - followQuat[0]) * t
+                        followQuat[1] += (filteredHeadQuat[1] * sign - followQuat[1]) * t
+                        followQuat[2] += (filteredHeadQuat[2] * sign - followQuat[2]) * t
+                        followQuat[3] += (filteredHeadQuat[3] * sign - followQuat[3]) * t
                         val norm = sqrt(
                             followQuat[0] * followQuat[0] + followQuat[1] * followQuat[1] +
                                 followQuat[2] * followQuat[2] + followQuat[3] * followQuat[3]
@@ -190,15 +215,15 @@ class VrSceneRenderer(
                         followQuat[2] /= norm
                         followQuat[3] /= norm
                     }
-                    // relQuat = liveHead * inverse(followQuat)
+                    // relQuat = filteredHead * inverse(followQuat)
                     val ix = -followQuat[0]
                     val iy = -followQuat[1]
                     val iz = -followQuat[2]
                     val iw = followQuat[3]
-                    val hx = headQuat[0]
-                    val hy = headQuat[1]
-                    val hz = headQuat[2]
-                    val hw = headQuat[3]
+                    val hx = filteredHeadQuat[0]
+                    val hy = filteredHeadQuat[1]
+                    val hz = filteredHeadQuat[2]
+                    val hw = filteredHeadQuat[3]
                     relQuat[0] = hw * ix + hx * iw + hy * iz - hz * iy
                     relQuat[1] = hw * iy - hx * iz + hy * iw + hz * ix
                     relQuat[2] = hw * iz + hx * iy - hy * ix + hz * iw
@@ -239,6 +264,55 @@ class VrSceneRenderer(
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
     }
 
+    /**
+     * Angular-velocity-adaptive quaternion filter (One-Euro inspired):
+     * - Suppresses sub-0.015° MEMS white noise when head is still (prevents 90/120Hz text shimmer).
+     * - Smoothly opens cutoff from 6 Hz (stationary) to 45 Hz (turning) and passes through 1:1 above 30°/s.
+     */
+    private fun applyAdaptiveAntiJitterFilter(raw: FloatArray, dtSec: Float) {
+        if (!filteredHeadInitialized) {
+            System.arraycopy(raw, 0, filteredHeadQuat, 0, 4)
+            filteredHeadInitialized = true
+            return
+        }
+        var dot = filteredHeadQuat[0] * raw[0] + filteredHeadQuat[1] * raw[1] +
+            filteredHeadQuat[2] * raw[2] + filteredHeadQuat[3] * raw[3]
+        val sign = if (dot < 0f) -1f else 1f
+        dot = abs(dot).coerceIn(0f, 1f)
+
+        val angleRad = 2.0 * acos(dot.toDouble())
+        val angleDeg = (angleRad * (180.0 / PI)).toFloat()
+        val omegaDegPerSec = angleDeg / dtSec.coerceAtLeast(0.001f)
+
+        // Micro-deadzone when completely still
+        if (angleDeg < 0.015f && omegaDegPerSec < 1.5f) {
+            return
+        }
+
+        val alpha = if (omegaDegPerSec >= 30f) {
+            1.0f
+        } else {
+            val u = ((omegaDegPerSec - 1.5f) / (25f - 1.5f)).coerceIn(0f, 1f)
+            val smoothU = u * u * (3f - 2f * u)
+            val cutoffHz = 6.0f + (45.0f - 6.0f) * smoothU
+            (1.0 - exp(-2.0 * PI * cutoffHz * dtSec)).toFloat().coerceIn(0.12f, 1.0f)
+        }
+
+        filteredHeadQuat[0] += (raw[0] * sign - filteredHeadQuat[0]) * alpha
+        filteredHeadQuat[1] += (raw[1] * sign - filteredHeadQuat[1]) * alpha
+        filteredHeadQuat[2] += (raw[2] * sign - filteredHeadQuat[2]) * alpha
+        filteredHeadQuat[3] += (raw[3] * sign - filteredHeadQuat[3]) * alpha
+
+        val norm = sqrt(
+            filteredHeadQuat[0] * filteredHeadQuat[0] + filteredHeadQuat[1] * filteredHeadQuat[1] +
+                filteredHeadQuat[2] * filteredHeadQuat[2] + filteredHeadQuat[3] * filteredHeadQuat[3]
+        ).coerceAtLeast(1e-6f)
+        filteredHeadQuat[0] /= norm
+        filteredHeadQuat[1] /= norm
+        filteredHeadQuat[2] /= norm
+        filteredHeadQuat[3] /= norm
+    }
+
     private fun drawStarfield(viewMat: FloatArray, projMat: FloatArray) {
         GLES30.glUseProgram(starProgram)
         GLES30.glDepthMask(false)
@@ -277,15 +351,26 @@ class VrSceneRenderer(
         val overlayActive = panelManager.showSoftKeyboard || panelManager.showRadialWheel
         val unitMesh = unitCurvedMesh ?: return
 
-        for (panel in panels) {
-            if (panel.glTextureId == 0) continue
-            val isFocused = panel.id == focusedId
+        // Draw non-focused panels first (outermost to innermost), then focused panel last
+        val nonFocused = panels.filter { it.id != focusedId }.sortedByDescending { abs(it.currentAngleDeg) }
+        val focusedPanel = panels.firstOrNull { it.id == focusedId }
+
+        fun drawOne(panel: VrPanel, isFocused: Boolean) {
+            if (panel.glTextureId == 0) return
             val panelW = lerp(PORTRAIT_W, LANDSCAPE_W, panel.currentLandscapeFactor)
             val panelH = lerp(PORTRAIT_H, LANDSCAPE_H, panel.currentLandscapeFactor)
 
             val yawRad = panel.currentAngleDeg * (PI / 180.0)
             val elevRad = panel.currentElevDeg * (PI / 180.0)
-            val dist = if (isFocused && !panelManager.overviewMode) baseDist * 0.94f else baseDist
+            val dist = if (panelManager.overviewMode) {
+                if (isFocused) baseDist * 0.96f else baseDist
+            } else if (isFocused) {
+                baseDist * 0.92f
+            } else {
+                // Recede non-focused cards slightly behind the focused card so close distances never collide
+                val angleFactor = (abs(panel.currentAngleDeg) / 45f).coerceIn(0.6f, 3.0f)
+                baseDist * (1.06f + 0.04f * angleFactor)
+            }
 
             val px = (dist * sin(yawRad) * cos(elevRad)).toFloat()
             val py = (dist * sin(elevRad)).toFloat()
@@ -306,15 +391,13 @@ class VrSceneRenderer(
                 }
             }
 
-            if (kotlin.math.abs(panel.currentRollDeg) > 0.1f) {
+            if (abs(panel.currentRollDeg) > 0.1f) {
                 Matrix.rotateM(modelMat, 0, panel.currentRollDeg, 0f, 0f, 1f)
             }
 
             val s = baseScale * panel.currentScale
             Matrix.scaleM(modelMat, 0, panelW * s, panelH * s, s)
 
-            // Never draw virtual mouse cursor on built-in VRLauncher panels;
-            // On 3rd-party apps, respect per-app showCursor setting (default true, off for TV/remote apps).
             val showCursor = isFocused && !overlayActive &&
                 renderPanel.type == PanelType.THIRD_PARTY_APP &&
                 (renderPanel.appInfo == null || prefs.getAppLaunchConfig(renderPanel.appInfo.packageName).showCursor)
@@ -334,6 +417,18 @@ class VrSceneRenderer(
                 accentRgb = accentRgb
             )
         }
+
+        for (p in nonFocused) {
+            drawOne(p, isFocused = false)
+        }
+
+        if (focusedPanel != null) {
+            if (!panelManager.overviewMode) {
+                // Guarantee the focused main card is never occluded by adjacent cards at close viewing distance
+                GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
+            }
+            drawOne(focusedPanel, isFocused = true)
+        }
     }
 
     private fun drawPersistentHudAndOverlays(
@@ -341,7 +436,7 @@ class VrSceneRenderer(
         projMat: FloatArray,
         accentRgb: FloatArray
     ) {
-        val baseDist = prefs.panelDistance * 0.92f
+        val baseDist = prefs.panelDistance * 0.90f
         val baseScale = prefs.panelScale
 
         // 1. Flying Top Status Bar
@@ -390,7 +485,7 @@ class VrSceneRenderer(
             )
         }
 
-        // 3. Floating VR Soft Keyboard (D-Pad navigated, no virtual mouse cursor)
+        // 3. Floating VR Soft Keyboard
         if (panelManager.showSoftKeyboard && panelManager.softKeyboardPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(modelMat, 0, 0f, -0.44f * baseScale, -(baseDist * 0.80f))
@@ -413,7 +508,7 @@ class VrSceneRenderer(
             )
         }
 
-        // 3B. Floating 3D VR Toast Banner (elevated & forward so it never overlaps Bottom Hint Bar)
+        // 3B. Floating 3D VR Toast Banner
         if (panelManager.toastBannerAlpha > 0.01f && panelManager.toastBannerPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(
@@ -442,7 +537,7 @@ class VrSceneRenderer(
             )
         }
 
-        // 3C. Real-Time Volume / Brightness HUD Progress Bar (always visible above Radial Wheel)
+        // 3C. Real-Time Volume / Brightness HUD Progress Bar
         if (panelManager.hudMeterAlpha > 0.01f && panelManager.hudMeterPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(
@@ -471,7 +566,7 @@ class VrSceneRenderer(
             )
         }
 
-        // 4. Floating LT Right-Stick Radial Wheel + Left D-Pad & Right ABXY Wings
+        // 4. Floating LT Radial Wheel
         if (panelManager.showRadialWheel && panelManager.radialWheelPanel.glTextureId != 0) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(modelMat, 0, 0f, 0f, -(baseDist * 0.78f))
@@ -606,10 +701,8 @@ class VrSceneRenderer(
         val steps = 12
         for (i in -steps..steps) {
             val v = (i.toFloat() / steps) * halfSpan
-            // Vertical line
             verts.add(v); verts.add(-halfSpan); verts.add(z)
             verts.add(v); verts.add(halfSpan); verts.add(z)
-            // Horizontal line
             verts.add(-halfSpan); verts.add(v); verts.add(z)
             verts.add(halfSpan); verts.add(v); verts.add(z)
         }
@@ -643,10 +736,10 @@ class VrSceneRenderer(
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
     companion object {
-        private const val LANDSCAPE_W = 1.72f
-        private const val LANDSCAPE_H = 0.97f
-        private const val PORTRAIT_W = 0.84f
-        private const val PORTRAIT_H = 1.49f
+        const val LANDSCAPE_W = 1.72f
+        const val LANDSCAPE_H = 0.97f
+        const val PORTRAIT_W = 0.84f
+        const val PORTRAIT_H = 1.49f
 
         private const val GRID_VERTEX_SHADER = """#version 300 es
             uniform mat4 uMvp;

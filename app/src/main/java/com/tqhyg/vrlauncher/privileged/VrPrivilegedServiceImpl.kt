@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.hardware.display.VirtualDisplayConfig
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -45,6 +46,7 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
         width: Int,
         height: Int,
         dpi: Int,
+        refreshRateHz: Float,
         surface: Surface
     ): Int {
         val ctx = resolveContext() ?: run {
@@ -52,6 +54,16 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
             return -1
         }
         val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return -1
+
+        if (refreshRateHz > 0f) {
+            runCatching {
+                surface.setFrameRate(
+                    refreshRateHz,
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.CHANGE_FRAME_RATE_ALWAYS
+                )
+            }
+        }
 
         val baseFlags =
             DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
@@ -72,11 +84,27 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
 
         for (flags in flagAttempts) {
             try {
-                val vd = dm.createVirtualDisplay(name, width, height, dpi, surface, flags)
+                val vd: VirtualDisplay? = if (Build.VERSION.SDK_INT >= 34 && refreshRateHz > 0f) {
+                    runCatching {
+                        val cfg = VirtualDisplayConfig.Builder(name, width, height, dpi)
+                            .setFlags(flags)
+                            .setSurface(surface)
+                            .setRequestedRefreshRate(refreshRateHz)
+                            .build()
+                        dm.createVirtualDisplay(cfg)
+                    }.getOrElse {
+                        dm.createVirtualDisplay(name, width, height, dpi, surface, flags)
+                    }
+                } else {
+                    dm.createVirtualDisplay(name, width, height, dpi, surface, flags)
+                }
                 if (vd != null) {
                     val displayId = vd.display.displayId
                     virtualDisplays[displayId] = vd
-                    Log.i("VRLauncherDiag", "Created VirtualDisplay '$name' id=$displayId (${width}x$height@$dpi) flags=0x${flags.toString(16)} uid=${Process.myUid()}")
+                    Log.i(
+                        "VRLauncherDiag",
+                        "Created VirtualDisplay '$name' id=$displayId (${width}x$height@${dpi}dpi ${refreshRateHz}Hz) flags=0x${flags.toString(16)} uid=${Process.myUid()}"
+                    )
                     return displayId
                 }
             } catch (se: SecurityException) {

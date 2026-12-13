@@ -6,7 +6,7 @@ import com.tqhyg.vrlauncher.privileged.IGamepadCallback;
 interface IVrPrivilegedService {
     int getUid();
 
-    int createVirtualDisplay(String name, int width, int height, int dpi, in Surface surface);
+    int createVirtualDisplay(String name, int width, int height, int dpi, float refreshRateHz, in Surface surface);
     void releaseVirtualDisplay(int displayId, String killPackage);
     void releaseAllVirtualDisplaysKeepApps();
 

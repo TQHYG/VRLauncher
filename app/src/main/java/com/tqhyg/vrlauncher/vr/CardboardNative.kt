@@ -19,6 +19,10 @@ class CardboardNative(context: Context) {
         if (handle != 0L) nativeOnSurfaceChanged(handle, width, height)
     }
 
+    fun setDisplayRefreshRate(refreshRateHz: Float) {
+        if (handle != 0L) nativeSetDisplayRefreshRate(handle, refreshRateHz)
+    }
+
     fun applyOpticsFromPrefs(prefs: VrPreferences) {
         if (handle == 0L) return
         nativeSetOpticsParams(
@@ -76,6 +80,7 @@ class CardboardNative(context: Context) {
     private external fun nativeCreate(context: Context): Long
     private external fun nativeDestroy(handle: Long)
     private external fun nativeOnSurfaceChanged(handle: Long, width: Int, height: Int)
+    private external fun nativeSetDisplayRefreshRate(handle: Long, refreshRateHz: Float)
     private external fun nativeSetOpticsParams(
         handle: Long,
         useCustom: Boolean,

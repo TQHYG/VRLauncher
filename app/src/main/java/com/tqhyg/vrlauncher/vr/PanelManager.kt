@@ -35,9 +35,11 @@ class PanelManager(
     private val prefs: VrPreferences,
     val theme: VrTheme,
     private val privilegeManager: PrivilegeManager,
+    val supportedRefreshRates: List<Int> = listOf(60),
     private val onScanCardboardQr: () -> Unit,
     private val onExitVr: () -> Unit,
-    private val onApplyWindowBrightness: (Int) -> Unit
+    private val onApplyWindowBrightness: (Int) -> Unit,
+    private val onRefreshRateChanged: () -> Unit = {}
 ) {
     val builtinRenderer = BuiltinPanelRenderer(prefs, theme)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -129,6 +131,26 @@ class PanelManager(
     var showCalibrationGrid: Boolean = false
 
     @Volatile
+    var activeHostRefreshRateHz: Int = supportedRefreshRates.maxOrNull() ?: 60
+
+    @Volatile
+    var currentVrFps: Int = 0
+        private set
+
+    @Volatile
+    var focusedAppFps: Int = -1
+        private set
+
+    fun updateLiveFps(vrFps: Int, appFps: Int) {
+        val changed = (vrFps != currentVrFps || appFps != focusedAppFps)
+        currentVrFps = vrFps
+        focusedAppFps = appFps
+        if (prefs.showFpsInTopBar && changed) {
+            topStatusBarPanel.needsCanvasRedraw = true
+        }
+    }
+
+    @Volatile
     private var hudMeterKind: String = "volume"
     @Volatile
     private var hudMeterPct: Int = 50
@@ -218,6 +240,7 @@ class PanelManager(
         appListPanel.targetFlipDeg = if (isAppListFlippedToSettings) 180f else 0f
         builtinRenderer.appMenuTarget = null
         builtinRenderer.alphabetPickerOpen = false
+        builtinRenderer.settingsOpticsSubmenuOpen = false
         settingsPanel.needsCanvasRedraw = true
         appListPanel.needsCanvasRedraw = true
         bottomHintBarPanel.needsCanvasRedraw = true
@@ -268,6 +291,7 @@ class PanelManager(
         appListPanel.targetFlipDeg = 0f
         builtinRenderer.appMenuTarget = null
         builtinRenderer.alphabetPickerOpen = false
+        builtinRenderer.settingsOpticsSubmenuOpen = false
         focusPanel(appListPanel)
         appListPanel.needsCanvasRedraw = true
     }
@@ -366,12 +390,14 @@ class PanelManager(
 
     fun adjustPanelDistance(delta: Float) {
         prefs.panelDistance = prefs.panelDistance + delta
+        updateLayoutTargets()
         settingsPanel.needsCanvasRedraw = true
         showToast(String.format("面板视距：%.1f m", prefs.panelDistance))
     }
 
     fun adjustPanelScale(delta: Float) {
         prefs.panelScale = prefs.panelScale + delta
+        updateLayoutTargets()
         settingsPanel.needsCanvasRedraw = true
         showToast(String.format("面板缩放：%.0f%%", prefs.panelScale * 100f))
     }
@@ -471,13 +497,17 @@ class PanelManager(
         enforceConcurrencyLimit(reservingOneSlot = true)
 
         val (w, h) = prefs.resolveAppDisplaySize(app)
+        val dpi = prefs.resolveAppDpi(app)
+        val fps = prefs.resolveAppRefreshRateHz(app, activeHostRefreshRateHz)
         val panel = VrPanel(
             id = "app_${app.packageName}_${System.currentTimeMillis()}",
             type = PanelType.THIRD_PARTY_APP,
             title = app.label,
             widthPx = w,
             heightPx = h,
-            appInfo = app
+            appInfo = app,
+            targetDpi = dpi,
+            targetRefreshRateHz = fps
         )
         thirdPartyPanels.add(panel)
         pendingGlInitPanels.add(panel)
@@ -498,6 +528,10 @@ class PanelManager(
         panel.displayId = -1
         panel.displayRotation = 0
         panel.emptyActivityChecks = 0
+        panel.appInfo?.let { app ->
+            panel.targetDpi = prefs.resolveAppDpi(app)
+            panel.targetRefreshRateHz = prefs.resolveAppRefreshRateHz(app, activeHostRefreshRateHz)
+        }
         panel.launchTimeMs = System.currentTimeMillis()
         panel.lastUsedMs = System.currentTimeMillis()
         panel.targetLandscapeFactor = if (panel.widthPx >= panel.heightPx) 1f else 0f
@@ -605,7 +639,8 @@ class PanelManager(
                         "VR_${app.packageName}",
                         panel.widthPx,
                         panel.heightPx,
-                        prefs.virtualDisplayDpi,
+                        panel.targetDpi,
+                        panel.targetRefreshRateHz.toFloat(),
                         surface
                     )
                 }.getOrDefault(-1)
@@ -644,6 +679,7 @@ class PanelManager(
                         val rot = runCatching { svc.getDisplayRotation(p.displayId) }.getOrDefault(0)
                         if (rot != p.displayRotation) {
                             p.applyDisplayRotation(rot)
+                            updateLayoutTargets()
                             appSwitcherPanel.needsCanvasRedraw = true
                         }
                     }
@@ -718,6 +754,7 @@ class PanelManager(
                 pausedAppCount = pausedCount,
                 privilegeStatus = privilegeManager.status.value,
                 hudToast = hudToast,
+                supportedRefreshRates = supportedRefreshRates,
                 onLaunchApp = { launchOrFocusApp(it) },
                 onPinFavorite = { slot, app -> pinFavoriteApp(slot, app) },
                 onAlphabetChanged = { triggerAppListZoom() }
@@ -736,6 +773,8 @@ class PanelManager(
         if (settingsPanel.needsCanvasRedraw) {
             builtinRenderer.renderSettings(
                 panel = settingsPanel,
+                supportedRefreshRates = supportedRefreshRates,
+                activeHostRefreshRateHz = activeHostRefreshRateHz,
                 showCalibrationGrid = showCalibrationGrid,
                 onToggleCalibrationGrid = {
                     showCalibrationGrid = !showCalibrationGrid
@@ -744,7 +783,7 @@ class PanelManager(
                 onSaveOpticsPreset = {
                     prefs.saveCustomOpticsPreset()
                     settingsPanel.needsCanvasRedraw = true
-                    showToast("已保存为「我的盒子预设」")
+                    showToast("已保存光学参数为「我的盒子预设」")
                 },
                 onLoadOpticsPreset = {
                     if (prefs.loadCustomOpticsPreset()) {
@@ -753,6 +792,11 @@ class PanelManager(
                     } else {
                         showToast("尚未保存盒子预设")
                     }
+                },
+                onRefreshRateChanged = {
+                    onRefreshRateChanged()
+                    settingsPanel.needsCanvasRedraw = true
+                    topStatusBarPanel.needsCanvasRedraw = true
                 },
                 onSettingsChanged = {
                     enforceConcurrencyLimit(reservingOneSlot = false)
@@ -810,7 +854,10 @@ class PanelManager(
                 vpnOn = vpnOn,
                 gamepadGrabbed = gamepadGrabbed,
                 activeApps = activeCount,
-                maxApps = prefs.maxActiveApps
+                maxApps = prefs.maxActiveApps,
+                showFps = prefs.showFpsInTopBar,
+                vrFps = currentVrFps,
+                focusedAppFps = focusedAppFps
             )
         }
         val chips = buildContextHintChips()
@@ -915,13 +962,23 @@ class PanelManager(
                     BuiltinPanelRenderer.HintChip("LT", "轮盘")
                 )
             }
-            PanelType.SETTINGS -> listOf(
-                BuiltinPanelRenderer.HintChip("D-PAD", "选择"),
-                BuiltinPanelRenderer.HintChip(confirm, "修改"),
-                BuiltinPanelRenderer.HintChip("X", "翻回桌面"),
-                BuiltinPanelRenderer.HintChip(back, "翻回桌面"),
-                BuiltinPanelRenderer.HintChip("LT", "轮盘")
-            )
+            PanelType.SETTINGS -> if (builtinRenderer.settingsOpticsSubmenuOpen) {
+                listOf(
+                    BuiltinPanelRenderer.HintChip("D-PAD", "选择"),
+                    BuiltinPanelRenderer.HintChip(confirm, "微调/执行"),
+                    BuiltinPanelRenderer.HintChip(back, "返回主设置"),
+                    BuiltinPanelRenderer.HintChip("X", "翻回桌面"),
+                    BuiltinPanelRenderer.HintChip("LT", "轮盘")
+                )
+            } else {
+                listOf(
+                    BuiltinPanelRenderer.HintChip("D-PAD", "选择"),
+                    BuiltinPanelRenderer.HintChip(confirm, "修改/进入"),
+                    BuiltinPanelRenderer.HintChip("X", "翻回桌面"),
+                    BuiltinPanelRenderer.HintChip(back, "翻回桌面"),
+                    BuiltinPanelRenderer.HintChip("LT", "轮盘")
+                )
+            }
             PanelType.APP_SWITCHER -> listOf(
                 BuiltinPanelRenderer.HintChip("D-PAD", "选卡片"),
                 BuiltinPanelRenderer.HintChip(confirm, "切换/重开"),
@@ -967,10 +1024,35 @@ class PanelManager(
                 panel.targetScale = if (idx == focusedIdx) 0.72f else 0.58f
             }
         } else {
-            val arcStepDeg = 42f
+            val baseDist = prefs.panelDistance.coerceAtLeast(1.2f)
+            val baseScale = prefs.panelScale.coerceIn(0.6f, 1.8f)
+
+            fun halfAngleDeg(panel: VrPanel, isFocused: Boolean): Float {
+                val w = VrSceneRenderer.PORTRAIT_W +
+                    (VrSceneRenderer.LANDSCAPE_W - VrSceneRenderer.PORTRAIT_W) * panel.targetLandscapeFactor
+                val scale = baseScale * (if (isFocused) 1.0f else 0.85f)
+                val dist = if (isFocused) baseDist * 0.92f else baseDist * 1.08f
+                val halfW = (w * scale) * 0.5f
+                return (kotlin.math.atan2(halfW.toDouble(), dist.toDouble()) * (180.0 / PI)).toFloat()
+            }
+
+            val angles = FloatArray(visible.size)
+            angles[focusedIdx] = 0f
+            for (i in (focusedIdx + 1) until visible.size) {
+                val prevHalf = halfAngleDeg(visible[i - 1], (i - 1) == focusedIdx)
+                val curHalf = halfAngleDeg(visible[i], false)
+                val step = (prevHalf + curHalf + 6.5f).coerceIn(38f, 78f)
+                angles[i] = angles[i - 1] + step
+            }
+            for (i in (focusedIdx - 1) downTo 0) {
+                val nextHalf = halfAngleDeg(visible[i + 1], (i + 1) == focusedIdx)
+                val curHalf = halfAngleDeg(visible[i], false)
+                val step = (nextHalf + curHalf + 6.5f).coerceIn(38f, 78f)
+                angles[i] = angles[i + 1] - step
+            }
+
             visible.forEachIndexed { idx, panel ->
-                val offset = idx - focusedIdx
-                panel.targetAngleDeg = offset * arcStepDeg
+                panel.targetAngleDeg = angles[idx]
                 panel.targetElevDeg = 0f
                 panel.targetScale = if (idx == focusedIdx) 1.0f else 0.85f
             }

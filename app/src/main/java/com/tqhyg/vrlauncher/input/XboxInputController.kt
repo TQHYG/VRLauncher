@@ -359,7 +359,7 @@ class XboxInputController(
 
             if (isRtPressed && activeTarget.displayId >= 0) {
                 val now = SystemClock.uptimeMillis()
-                if (now - lastTouchInjectMs >= 16L) {
+                if (now - lastTouchInjectMs >= 8L) {
                     lastTouchInjectMs = now
                     val x = activeTarget.cursorU * activeTarget.effectiveWidthPx
                     val y = activeTarget.cursorV * activeTarget.effectiveHeightPx
@@ -479,6 +479,13 @@ class XboxInputController(
         if (panelManager.getFocusedPanel().id == panelManager.appListPanel.id &&
             panelManager.isAppListFlippedToSettings
         ) {
+            if (panelManager.builtinRenderer.settingsOpticsSubmenuOpen) {
+                panelManager.builtinRenderer.settingsOpticsSubmenuOpen = false
+                panelManager.builtinRenderer.resetSelection(panelManager.settingsPanel.id)
+                panelManager.settingsPanel.needsCanvasRedraw = true
+                panelManager.bottomHintBarPanel.needsCanvasRedraw = true
+                return
+            }
             panelManager.toggleAppListSettingsFlip()
             return
         }

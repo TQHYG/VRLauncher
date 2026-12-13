@@ -30,8 +30,11 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var vrTheme: VrTheme
     private var cardboardForQr: CardboardNative? = null
 
+    private var supportedRates: List<Int> = listOf(60)
+    private lateinit var tvAppRefreshRate: TextView
     private lateinit var tvResolution: TextView
     private lateinit var tvDpi: TextView
+    private lateinit var tvVdRefreshRate: TextView
     private lateinit var tvImePolicy: TextView
     private lateinit var tvMaxApps: TextView
     private lateinit var tvAccent: TextView
@@ -53,6 +56,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         prefs = VrPreferences(this)
         vrTheme = VrTheme(this, prefs)
+        supportedRates = DisplayRefreshHelper.getSupportedRefreshRates(this)
         buildUi()
     }
 
@@ -67,8 +71,24 @@ class SettingsActivity : AppCompatActivity() {
         val (scroll, content) = makeScrollContainer()
         bodyHost.addView(scroll)
 
+        // 0. Refresh Rate & FPS Telemetry
+        content.addView(makeSectionTitle("高刷与帧率监控"))
+        val (fpsCard, fpsBox) = makeCard()
+        tvAppRefreshRate = TextView(this)
+        fpsBox.addView(makeOptionRow("本应用刷新率锁定", tvAppRefreshRate, "切换") {
+            val choices = listOf(0) + supportedRates.distinct().sorted()
+            val idx = choices.indexOf(prefs.appRefreshRateHz).let { if (it < 0) 0 else it }
+            prefs.appRefreshRateHz = choices[(idx + 1) % choices.size]
+            refreshLabels()
+        })
+        fpsBox.addView(makeSwitch("在 VR 顶栏显示实时帧率（本应用 + 聚焦应用）", prefs.showFpsInTopBar) { checked ->
+            prefs.showFpsInTopBar = checked
+        }.apply { setPadding(0, dp(6), 0, dp(4)) })
+        fpsBox.addView(makeBodyText("系统检测可用刷新率：${supportedRates.joinToString(" / ") { "${it}Hz" }}", secondary = true))
+        content.addView(fpsCard)
+
         // 1. Virtual Display
-        content.addView(makeSectionTitle("虚拟屏"))
+        content.addView(makeSectionTitle("虚拟屏默认配置"))
         val (vdCard, vdBox) = makeCard()
         tvResolution = TextView(this)
         vdBox.addView(makeOptionRow("分辨率档位", tvResolution, "切换") {
@@ -82,6 +102,13 @@ class SettingsActivity : AppCompatActivity() {
             val presets = VrPreferences.DPI_PRESETS
             val idx = presets.indexOf(prefs.virtualDisplayDpi).let { if (it < 0) 2 else it }
             prefs.virtualDisplayDpi = presets[(idx + 1) % presets.size]
+            refreshLabels()
+        })
+        tvVdRefreshRate = TextView(this)
+        vdBox.addView(makeOptionRow("虚拟屏默认帧率", tvVdRefreshRate, "切换") {
+            val choices = VrPreferences.buildVirtualDisplayFpsOptions(supportedRates)
+            val idx = choices.indexOf(prefs.virtualDisplayRefreshRateHz).let { if (it < 0) 0 else it }
+            prefs.virtualDisplayRefreshRateHz = choices[(idx + 1) % choices.size]
             refreshLabels()
         })
         tvImePolicy = TextView(this)
@@ -264,8 +291,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshLabels() {
+        val maxHz = supportedRates.maxOrNull() ?: 60
+        tvAppRefreshRate.text = if (prefs.appRefreshRateHz <= 0) "自动最高 (${maxHz} Hz)" else "锁定 ${prefs.appRefreshRateHz} Hz"
         tvResolution.text = prefs.currentResolutionTier.label
         tvDpi.text = "${prefs.virtualDisplayDpi} dpi"
+        tvVdRefreshRate.text = if (prefs.virtualDisplayRefreshRateHz <= 0) "跟随主屏 (${maxHz} Hz)" else "${prefs.virtualDisplayRefreshRateHz} Hz"
         tvImePolicy.text = if (prefs.imeDisplayPolicy == 0) "虚拟屏内显示" else "隐藏系统输入法 (推荐)"
         tvMaxApps.text = "同时渲染上限：${prefs.maxActiveApps} 个"
         tvAccent.text = vrTheme.accentLabel

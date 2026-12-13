@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.SurfaceHolder
 import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -30,6 +31,7 @@ import com.tqhyg.vrlauncher.vr.PanelManager
 import com.tqhyg.vrlauncher.vr.VrSceneRenderer
 import com.tqhyg.vrlauncher.xposed.VrToastContract
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class VrSpaceActivity : AppCompatActivity() {
 
@@ -46,6 +48,8 @@ class VrSpaceActivity : AppCompatActivity() {
     @Volatile
     private var isVrForeground = false
     private var toastReceiverRegistered = false
+    @Volatile
+    private var activeRefreshRateHz: Float = 60f
 
     private val toastLeaseRunnable = object : Runnable {
         override fun run() {
@@ -106,11 +110,14 @@ class VrSpaceActivity : AppCompatActivity() {
         cardboard = CardboardNative(this)
         cardboard.applyOpticsFromPrefs(prefs)
 
+        val supportedRates = DisplayRefreshHelper.getSupportedRefreshRates(this)
+
         panelManager = PanelManager(
             context = this,
             prefs = prefs,
             theme = themePalette,
             privilegeManager = privilegeManager,
+            supportedRefreshRates = supportedRates,
             onScanCardboardQr = {
                 runOnUiThread {
                     CardboardNative.launchQrCodeScanner()
@@ -121,6 +128,9 @@ class VrSpaceActivity : AppCompatActivity() {
             },
             onApplyWindowBrightness = { pct ->
                 runOnUiThread { applyWindowBrightness(pct) }
+            },
+            onRefreshRateChanged = {
+                runOnUiThread { applyHostRefreshRateLock() }
             }
         )
 
@@ -140,8 +150,20 @@ class VrSpaceActivity : AppCompatActivity() {
             isFocusable = true
             isFocusableInTouchMode = true
         }
+        glSurfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                applyHostRefreshRateLock()
+            }
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                DisplayRefreshHelper.applySurfaceFrameRate(holder.surface, activeRefreshRateHz)
+            }
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {}
+        })
         setContentView(glSurfaceView)
         glSurfaceView.requestFocus()
+        applyHostRefreshRateLock()
 
         panelManager.loadInstalledAppsAsync()
         privilegeManager.connect()
@@ -164,6 +186,20 @@ class VrSpaceActivity : AppCompatActivity() {
             VrNotificationListener.notifications.collect {
                 panelManager.controlCenterPanel.needsCanvasRedraw = true
             }
+        }
+    }
+
+    private fun applyHostRefreshRateLock() {
+        val surface = if (::glSurfaceView.isInitialized) glSurfaceView.holder?.surface else null
+        val effectiveHz = DisplayRefreshHelper.applyWindowAndSurfaceRefreshRate(
+            activity = this,
+            requestedHz = prefs.appRefreshRateHz,
+            surface = surface
+        )
+        activeRefreshRateHz = effectiveHz
+        cardboard.setDisplayRefreshRate(effectiveHz)
+        if (::panelManager.isInitialized) {
+            panelManager.activeHostRefreshRateHz = effectiveHz.roundToInt().coerceAtLeast(60)
         }
     }
 
@@ -229,6 +265,7 @@ class VrSpaceActivity : AppCompatActivity() {
         leaseHandler.removeCallbacks(toastLeaseRunnable)
         leaseHandler.post(toastLeaseRunnable)
 
+        applyHostRefreshRateLock()
         cardboard.applyOpticsFromPrefs(prefs)
         applyWindowBrightness(prefs.vrBrightnessPct)
         cardboard.resume()

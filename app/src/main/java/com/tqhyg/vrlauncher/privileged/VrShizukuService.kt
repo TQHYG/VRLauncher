@@ -17,8 +17,14 @@ class VrShizukuService : IVrPrivilegedService.Stub {
     }
 
     override fun getUid(): Int = impl.uid
-    override fun createVirtualDisplay(name: String, width: Int, height: Int, dpi: Int, surface: android.view.Surface): Int =
-        impl.createVirtualDisplay(name, width, height, dpi, surface)
+    override fun createVirtualDisplay(
+        name: String,
+        width: Int,
+        height: Int,
+        dpi: Int,
+        refreshRateHz: Float,
+        surface: android.view.Surface
+    ): Int = impl.createVirtualDisplay(name, width, height, dpi, refreshRateHz, surface)
 
     override fun releaseVirtualDisplay(displayId: Int, killPackage: String?) =
         impl.releaseVirtualDisplay(displayId, killPackage)

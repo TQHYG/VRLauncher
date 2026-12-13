@@ -16,8 +16,6 @@
 
 namespace {
 
-constexpr int64_t kPredictionTimeWithoutVsyncNanos = 50000000LL; // 50 ms
-
 JavaVM* g_vm = nullptr;
 
 struct CustomOpticsConfig {
@@ -39,6 +37,8 @@ struct CardboardContext {
     int screen_height = 0;
     int last_params_changed_count = -1;
     bool distortion_dirty = true;
+    int64_t prediction_time_ns = 16000000LL; // Adapted dynamically to display refresh rate
+    int last_lpf_cutoff_hz = 28;
     CustomOpticsConfig optics {};
 };
 
@@ -196,7 +196,7 @@ Java_com_tqhyg_vrlauncher_vr_CardboardNative_nativeCreate(
     auto* ctx = new CardboardContext();
     ctx->head_tracker = CardboardHeadTracker_create();
     if (ctx->head_tracker != nullptr) {
-        CardboardHeadTracker_setLowPassFilter(ctx->head_tracker, 30);
+        CardboardHeadTracker_setLowPassFilter(ctx->head_tracker, ctx->last_lpf_cutoff_hz);
     }
     LOGI("CardboardContext created");
     return reinterpret_cast<jlong>(ctx);
@@ -229,6 +229,30 @@ Java_com_tqhyg_vrlauncher_vr_CardboardNative_nativeOnSurfaceChanged(
     ctx->screen_height = height;
     ctx->distortion_dirty = true;
     UpdateDistortionIfNeeded(ctx);
+}
+
+JNIEXPORT void JNICALL
+Java_com_tqhyg_vrlauncher_vr_CardboardNative_nativeSetDisplayRefreshRate(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jfloat refresh_rate_hz) {
+    auto* ctx = reinterpret_cast<CardboardContext*>(handle);
+    if (!ctx) return;
+    const float hz = std::clamp(refresh_rate_hz, 30.0f, 240.0f);
+    // High-refresh prediction window: ~1.55x frame period (e.g. ~12.9ms @120Hz, ~17.2ms @90Hz, ~25.8ms @60Hz)
+    // Avoids the old 50ms overshoot that amplified MEMS gyro noise into micro-jitter on 90/120Hz OLEDs.
+    const double frame_ns = 1000000000.0 / static_cast<double>(hz);
+    ctx->prediction_time_ns = std::clamp(
+        static_cast<int64_t>(std::llround(frame_ns * 1.55)),
+        11000000LL,
+        32000000LL);
+
+    // Match low-pass filter cutoff to refresh rate (20Hz @60Hz, 25Hz @90Hz, 34Hz @120Hz, capped at 38Hz)
+    const int cutoff_hz = std::clamp(static_cast<int>(std::lround(hz * 0.28f)), 20, 38);
+    if (ctx->head_tracker != nullptr && cutoff_hz != ctx->last_lpf_cutoff_hz) {
+        ctx->last_lpf_cutoff_hz = cutoff_hz;
+        CardboardHeadTracker_setLowPassFilter(ctx->head_tracker, cutoff_hz);
+    }
+    LOGI("Adapted Cardboard head tracker for %.1fHz: pred=%.1fms, lpf=%dHz",
+         hz, ctx->prediction_time_ns / 1000000.0, ctx->last_lpf_cutoff_hz);
 }
 
 JNIEXPORT void JNICALL
@@ -310,7 +334,7 @@ Java_com_tqhyg_vrlauncher_vr_CardboardNative_nativeGetHeadPose(
 
     float pos[3] = {0.f, 0.f, 0.f};
     float quat[4] = {0.f, 0.f, 0.f, 1.f};
-    int64_t timestamp = GetBootTimeNanos() + kPredictionTimeWithoutVsyncNanos;
+    int64_t timestamp = GetBootTimeNanos() + ctx->prediction_time_ns;
     CardboardHeadTracker_getPose(ctx->head_tracker, timestamp, kLandscapeLeft, pos, quat);
 
     env->SetFloatArrayRegion(out_position_3, 0, 3, pos);

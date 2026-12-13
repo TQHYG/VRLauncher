@@ -53,7 +53,9 @@ data class ResolutionTier(val id: String, val label: String, val shortSide: Int,
 data class AppLaunchConfig(
     val orientation: OrientationOverride = OrientationOverride.DEFAULT,
     val resolutionTierId: String = "default", // "default" or ResolutionTier.id
-    val showCursor: Boolean = true // true = show virtual mouse cursor; false = Android TV / D-Pad mode
+    val dpi: Int = 0,                         // 0 = follow global virtualDisplayDpi
+    val refreshRateHz: Int = 0,               // 0 = follow global virtualDisplayRefreshRateHz
+    val showCursor: Boolean = true            // true = show virtual mouse cursor; false = Android TV / D-Pad mode
 )
 
 /**
@@ -78,6 +80,21 @@ class VrPreferences(context: Context) {
     var virtualDisplayDpi: Int
         get() = prefs.getInt(KEY_VD_DPI, 280)
         set(value) = prefs.edit().putInt(KEY_VD_DPI, value.coerceIn(120, 640)).apply()
+
+    /** VRLauncher host display refresh rate lock: 0 = auto highest available Hz, >0 = specific locked Hz. */
+    var appRefreshRateHz: Int
+        get() = prefs.getInt(KEY_APP_REFRESH_HZ, 0).coerceIn(0, 240)
+        set(value) = prefs.edit().putInt(KEY_APP_REFRESH_HZ, value.coerceIn(0, 240)).apply()
+
+    /** Global default VirtualDisplay refresh rate: 0 = follow host refresh rate, >0 = specific Hz (30/60/90/120...). */
+    var virtualDisplayRefreshRateHz: Int
+        get() = prefs.getInt(KEY_VD_REFRESH_HZ, 0).coerceIn(0, 240)
+        set(value) = prefs.edit().putInt(KEY_VD_REFRESH_HZ, value.coerceIn(0, 240)).apply()
+
+    /** Show live VR FPS and focused app FPS on the Top Status Bar. */
+    var showFpsInTopBar: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_FPS_TOP_BAR, false)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_FPS_TOP_BAR, value).apply()
 
     /**
      * Xbox A/B layout:
@@ -184,6 +201,7 @@ class VrPreferences(context: Context) {
     val hasSavedOpticsPreset: Boolean
         get() = prefs.getBoolean(KEY_PRESET_SAVED, false)
 
+    /** Saves ONLY the optical calibration parameters into "我的盒子预设"; all other settings remain independent. */
     fun saveCustomOpticsPreset() {
         prefs.edit()
             .putBoolean(KEY_PRESET_SAVED, true)
@@ -196,6 +214,7 @@ class VrPreferences(context: Context) {
             .apply()
     }
 
+    /** Loads ONLY the optical calibration parameters from "我的盒子预设". */
     fun loadCustomOpticsPreset(): Boolean {
         if (!hasSavedOpticsPreset) return false
         useCustomOptics = true
@@ -211,14 +230,18 @@ class VrPreferences(context: Context) {
     fun getAppLaunchConfig(packageName: String): AppLaunchConfig {
         val orient = OrientationOverride.fromKey(prefs.getString("app_orient_$packageName", null))
         val res = prefs.getString("app_res_$packageName", "default") ?: "default"
+        val dpi = prefs.getInt("app_dpi_$packageName", 0)
+        val fps = prefs.getInt("app_fps_$packageName", 0)
         val cursor = prefs.getBoolean("app_cursor_$packageName", true)
-        return AppLaunchConfig(orient, res, cursor)
+        return AppLaunchConfig(orient, res, dpi, fps, cursor)
     }
 
     fun setAppLaunchConfig(packageName: String, config: AppLaunchConfig) {
         prefs.edit()
             .putString("app_orient_$packageName", config.orientation.key)
             .putString("app_res_$packageName", config.resolutionTierId)
+            .putInt("app_dpi_$packageName", config.dpi)
+            .putInt("app_fps_$packageName", config.refreshRateHz)
             .putBoolean("app_cursor_$packageName", config.showCursor)
             .apply()
     }
@@ -238,11 +261,25 @@ class VrPreferences(context: Context) {
         return if (portrait) Pair(tier.shortSide, tier.longSide) else Pair(tier.longSide, tier.shortSide)
     }
 
+    fun resolveAppDpi(app: AppInfo): Int {
+        val cfg = getAppLaunchConfig(app.packageName)
+        return if (cfg.dpi > 0) cfg.dpi.coerceIn(120, 640) else virtualDisplayDpi
+    }
+
+    fun resolveAppRefreshRateHz(app: AppInfo, hostRefreshRateHz: Int): Int {
+        val cfg = getAppLaunchConfig(app.packageName)
+        val raw = if (cfg.refreshRateHz > 0) cfg.refreshRateHz else virtualDisplayRefreshRateHz
+        return if (raw > 0) raw else hostRefreshRateHz.coerceAtLeast(60)
+    }
+
     companion object {
         private const val PREFS_NAME = "vrlauncher_prefs"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
         private const val KEY_VD_RES_TIER = "vd_res_tier"
         private const val KEY_VD_DPI = "vd_dpi"
+        private const val KEY_APP_REFRESH_HZ = "app_refresh_rate_hz"
+        private const val KEY_VD_REFRESH_HZ = "vd_refresh_rate_hz"
+        private const val KEY_SHOW_FPS_TOP_BAR = "show_fps_top_bar"
         private const val KEY_XBOX_A_BACK_B_CONFIRM = "xbox_a_back_b_confirm"
         private const val KEY_MAX_ACTIVE_APPS = "max_active_apps"
         private const val KEY_PANEL_DISTANCE = "panel_distance"
@@ -285,6 +322,15 @@ class VrPreferences(context: Context) {
             RESOLUTION_TIERS.firstOrNull { it.id == id } ?: RESOLUTION_TIERS[1]
 
         val DPI_PRESETS = listOf(180, 240, 280, 320, 420)
+
+        fun buildVirtualDisplayFpsOptions(systemRates: List<Int>): List<Int> {
+            val set = linkedSetOf(0, 30, 60)
+            systemRates.filter { it >= 30 }.forEach { set.add(it) }
+            val maxSys = systemRates.maxOrNull() ?: 120
+            if (maxSys >= 90) set.add(90)
+            if (maxSys >= 120) set.add(120)
+            return set.toList().sorted()
+        }
 
         val CUSTOM_ACCENTS = listOf(
             Pair("科技蓝", 0xFF1A73E8.toInt()),

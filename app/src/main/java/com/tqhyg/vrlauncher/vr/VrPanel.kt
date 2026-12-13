@@ -4,6 +4,8 @@ import android.graphics.SurfaceTexture
 import android.view.Surface
 import com.tqhyg.vrlauncher.data.AppInfo
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
 
 enum class PanelType {
     APP_LIST,
@@ -29,7 +31,9 @@ class VrPanel(
     var title: String,
     val widthPx: Int,
     val heightPx: Int,
-    val appInfo: AppInfo? = null
+    val appInfo: AppInfo? = null,
+    var targetDpi: Int = 280,
+    var targetRefreshRateHz: Int = 60
 ) {
     var glTextureId: Int = 0
     var surfaceTexture: SurfaceTexture? = null
@@ -98,6 +102,16 @@ class VrPanel(
     var receivedFrameCount: Int = 0
         private set
 
+    // Rolling ~500ms FPS counter for 3rd-party VirtualDisplay apps
+    private val fpsWindowFrames = AtomicInteger(0)
+    @Volatile
+    private var fpsWindowStartNs: Long = System.nanoTime()
+    @Volatile
+    private var lastFrameProducedNs: Long = 0L
+    @Volatile
+    var currentAppFps: Int = 0
+        private set
+
     var hasNewFrame: Boolean
         get() = frameAvailable.get()
         set(value) = frameAvailable.set(value)
@@ -116,6 +130,26 @@ class VrPanel(
 
     val aspectRatio: Float
         get() = effectiveWidthPx.toFloat() / effectiveHeightPx.coerceAtLeast(1).toFloat()
+
+    fun sampleAppFps(nowNs: Long): Int {
+        if (isParked || isSelfExited || displayId < 0) {
+            currentAppFps = 0
+            fpsWindowFrames.set(0)
+            fpsWindowStartNs = nowNs
+            return 0
+        }
+        val elapsedNs = nowNs - fpsWindowStartNs
+        if (elapsedNs >= 500_000_000L) {
+            val frames = fpsWindowFrames.getAndSet(0)
+            fpsWindowStartNs = nowNs
+            currentAppFps = if (frames == 0 && (nowNs - lastFrameProducedNs) > 1_100_000_000L) {
+                0
+            } else {
+                ((frames * 1_000_000_000.0) / elapsedNs).roundToInt().coerceAtLeast(0)
+            }
+        }
+        return currentAppFps
+    }
 
     fun applyDisplayRotation(newRot: Int) {
         val norm = ((newRot % 4) + 4) % 4
@@ -139,6 +173,8 @@ class VrPanel(
         st.setDefaultBufferSize(widthPx, heightPx)
         st.setOnFrameAvailableListener {
             receivedFrameCount++
+            fpsWindowFrames.incrementAndGet()
+            lastFrameProducedNs = System.nanoTime()
             frameAvailable.set(true)
         }
         surfaceTexture = st
@@ -162,5 +198,6 @@ class VrPanel(
         surface = null
         surfaceTexture = null
         glTextureId = 0
+        currentAppFps = 0
     }
 }
