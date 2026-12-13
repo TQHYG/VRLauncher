@@ -23,16 +23,17 @@ enum class GamepadAction(
 ) {
     BTN_A("btn_a", "A 键", "返回 / 确认", "请按下【A 键】"),
     BTN_B("btn_b", "B 键", "确认 / 返回", "请按下【B 键】"),
-    BTN_X("btn_x", "X 键", "应用菜单 / 长按关闭", "请按下【X 键】"),
-    BTN_Y("btn_y", "Y 键", "字母筛选 / 软键盘", "请按下【Y 键】"),
+    BTN_X("btn_x", "X 键", "设置 / 长按关闭", "请按下【X 键】"),
+    BTN_Y("btn_y", "Y 键", "应用菜单 / 手柄移交", "请按下【Y 键】"),
     BTN_LB("btn_lb", "LB 左肩键", "向左切面板", "请按下【LB 左肩键】"),
     BTN_RB("btn_rb", "RB 右肩键", "向右切面板", "请按下【RB 右肩键】"),
-    BTN_LT("btn_lt", "LT 左扳机", "预留扩展", "请将【LT 左扳机】按到底", isTrigger = true),
+    BTN_LT("btn_lt", "LT 左扳机", "快捷轮盘", "请将【LT 左扳机】按到底", isTrigger = true),
     BTN_RT("btn_rt", "RT 右扳机", "鼠标点击 / 拖拽", "请将【RT 右扳机】按到底", isTrigger = true),
     BTN_LS("btn_ls", "LS 左摇杆按下", "呼出/收起软键盘", "请垂直按下【左摇杆 LS】"),
     BTN_RS("btn_rs", "RS 右摇杆按下", "视角回正", "请垂直按下【右摇杆 RS】"),
     BTN_SELECT("btn_select", "Select / View", "全景概览", "请按下【Select / View 键】"),
-    BTN_START("btn_start", "Start / Menu", "主页 / 长按控制中心", "请按下【Start / Menu 键】"),
+    BTN_START("btn_start", "Start / Menu", "主页 / 长按控制中心或恢复手柄", "请按下【Start / Menu 键】"),
+    BTN_HOME("btn_home", "Home / 西瓜键", "移交时恢复手柄控制（屏蔽系统主页）", "请按下【Xbox Home / 西瓜键】"),
     AXIS_LX("axis_lx", "左摇杆 X 轴", "鼠标左右", "请将【左摇杆】向右推到底", isAxis = true, expectedSign = 1),
     AXIS_LY("axis_ly", "左摇杆 Y 轴", "鼠标上下", "请将【左摇杆】向上推到底", isAxis = true, expectedSign = -1),
     AXIS_RX("axis_rx", "右摇杆 X 轴", "水平滚动", "请将【右摇杆】向右推到底", isAxis = true, expectedSign = 1),
@@ -63,6 +64,7 @@ data class EvdevBinding(
 
     companion object {
         fun linuxKeyName(code: Int): String = when (code) {
+            102 -> "KEY_HOME"
             158 -> "KEY_BACK"
             172 -> "KEY_HOMEPAGE"
             304 -> "BTN_SOUTH/A"
@@ -122,6 +124,16 @@ class GamepadMapping(context: Context) {
         return defaultBinding(action)
     }
 
+    fun getHomeLinuxCode(): Int {
+        val b = getBinding(GamepadAction.BTN_HOME)
+        return if (b.sourceType == EvdevSourceType.KEY && b.linuxCode > 0) b.linuxCode else 316
+    }
+
+    fun getStartLinuxCode(): Int {
+        val b = getBinding(GamepadAction.BTN_START)
+        return if (b.sourceType == EvdevSourceType.KEY && b.linuxCode > 0) b.linuxCode else 315
+    }
+
     fun setBinding(action: GamepadAction, binding: EvdevBinding) {
         prefs.edit()
             .putString("${action.key}_type", if (binding.sourceType == EvdevSourceType.ABS_AXIS) "ABS" else "KEY")
@@ -172,6 +184,7 @@ class GamepadMapping(context: Context) {
             GamepadAction.BTN_RS -> EvdevBinding(EvdevSourceType.KEY, 318)
             GamepadAction.BTN_SELECT -> EvdevBinding(EvdevSourceType.KEY, 158) // KEY_BACK (Xbox BLE View)
             GamepadAction.BTN_START -> EvdevBinding(EvdevSourceType.KEY, 315)
+            GamepadAction.BTN_HOME -> EvdevBinding(EvdevSourceType.KEY, 316)  // BTN_MODE (Xbox Home / Guide)
             GamepadAction.AXIS_LX -> EvdevBinding(EvdevSourceType.ABS_AXIS, 0)
             GamepadAction.AXIS_LY -> EvdevBinding(EvdevSourceType.ABS_AXIS, 1)
             GamepadAction.AXIS_RX -> EvdevBinding(EvdevSourceType.ABS_AXIS, 2)

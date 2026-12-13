@@ -376,6 +376,24 @@ class GamepadConfigActivity : AppCompatActivity() {
             grid.addView(tv)
         }
         gridBox.addView(grid)
+        // Full-width Home / Guide key test tile below the 4x4 grid
+        val homeTile = TextView(this).apply {
+            text = "Home / 西瓜键"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Md2Ui.TEXT_SECONDARY)
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            setPadding(dp(4), dp(12), dp(4), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(dp(4), dp(4), dp(4), dp(4))
+            }
+        }
+        testTileViews["Home"] = homeTile
+        gridBox.addView(homeTile)
         container.addView(gridCard)
 
         // Raw evdev log card
@@ -566,6 +584,7 @@ class GamepadConfigActivity : AppCompatActivity() {
                 GamepadAction.BTN_RS -> highlightTile("RS", isDown)
                 GamepadAction.BTN_SELECT -> highlightTile("Select", isDown)
                 GamepadAction.BTN_START -> highlightTile("Start", isDown)
+                GamepadAction.BTN_HOME -> highlightTile("Home", isDown)
                 else -> {}
             }
         }

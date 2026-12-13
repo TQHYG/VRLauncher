@@ -4,12 +4,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <linux/uinput.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -21,19 +24,37 @@
 
 namespace {
 
+constexpr const char* kVirtualDevicePrefix = "VRLauncher Virtual ";
+constexpr int RECLAIM_TRIGGER_CODE = -100;
+constexpr int64_t START_LONG_PRESS_MS = INT64_C(800);
+
 JavaVM* g_vm = nullptr;
 std::atomic<bool> g_running{false};
-std::atomic<bool> g_passthrough{false};
+std::atomic<bool> g_want_passthrough{false};
+std::atomic<int> g_home_code{BTN_MODE};
+std::atomic<int> g_start_code{BTN_START};
 std::atomic<int> g_fd{-1};
 std::thread g_thread;
 jobject g_listener_global = nullptr;
+
+inline int64_t nowMs() {
+    struct timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * INT64_C(1000) +
+           static_cast<int64_t>(ts.tv_nsec) / INT64_C(1000000);
+}
 
 inline bool testBit(const uint8_t* bits, int bit) {
     return (bits[bit / 8] & (1u << (bit % 8))) != 0;
 }
 
-inline bool isHomeOrGuideKey(int code) {
-    return code == BTN_MODE || code == KEY_HOMEPAGE || code == KEY_HOME;
+inline bool isHomeOrGuideKey(int code, int customHomeCode) {
+    return code == BTN_MODE || code == KEY_HOMEPAGE || code == KEY_HOME ||
+           (customHomeCode > 0 && code == customHomeCode);
+}
+
+inline bool isStartKey(int code, int customStartCode) {
+    return code == BTN_START || (customStartCode > 0 && code == customStartCode);
 }
 
 bool isGamepadDevice(int fd, std::string& outName) {
@@ -42,6 +63,11 @@ bool isGamepadDevice(int fd, std::string& outName) {
         outName = nameBuf;
     } else {
         outName = "Unknown";
+    }
+
+    // Never grab our own virtual uinput proxy device
+    if (outName.rfind(kVirtualDevicePrefix, 0) == 0) {
+        return false;
     }
 
     uint8_t keyBits[(KEY_MAX + 7) / 8] = {0};
@@ -85,6 +111,100 @@ int findAndOpenGamepad(std::string& outName, bool grabExclusive) {
     return openedFd;
 }
 
+int openUinputFd() {
+    int ufd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (ufd < 0) {
+        ufd = open("/dev/input/uinput", O_WRONLY | O_NONBLOCK);
+    }
+    return ufd;
+}
+
+int createFilteredUinputDevice(int physFd, const std::string& physName,
+                               const input_absinfo* absInfo, int customHomeCode) {
+    int ufd = openUinputFd();
+    if (ufd < 0) {
+        LOGW("Failed to open /dev/uinput: %s", strerror(errno));
+        return -1;
+    }
+
+    uint8_t evBits[(EV_MAX + 7) / 8] = {0};
+    uint8_t keyBits[(KEY_MAX + 7) / 8] = {0};
+    uint8_t absBits[(ABS_MAX + 7) / 8] = {0};
+    ioctl(physFd, EVIOCGBIT(0, sizeof(evBits)), evBits);
+    ioctl(physFd, EVIOCGBIT(EV_KEY, sizeof(keyBits)), keyBits);
+    ioctl(physFd, EVIOCGBIT(EV_ABS, sizeof(absBits)), absBits);
+
+    ioctl(ufd, UI_SET_EVBIT, EV_SYN);
+    if (testBit(evBits, EV_KEY)) {
+        ioctl(ufd, UI_SET_EVBIT, EV_KEY);
+        for (int code = 0; code < KEY_MAX; ++code) {
+            if (!testBit(keyBits, code)) continue;
+            // Strip all Home/Guide keycodes so Android PhoneWindowManager never receives Home
+            if (isHomeOrGuideKey(code, customHomeCode)) continue;
+            ioctl(ufd, UI_SET_KEYBIT, code);
+        }
+    }
+
+    struct uinput_user_dev uidev {};
+    std::string virtName = std::string(kVirtualDevicePrefix) + physName;
+    strncpy(uidev.name, virtName.c_str(), UINPUT_MAX_NAME_SIZE - 1);
+    uidev.name[UINPUT_MAX_NAME_SIZE - 1] = '\0';
+
+    struct input_id id {};
+    if (ioctl(physFd, EVIOCGID, &id) == 0) {
+        uidev.id = id;
+    } else {
+        uidev.id.bustype = BUS_BLUETOOTH;
+        uidev.id.vendor = 0x045e;
+        uidev.id.product = 0x02fd;
+        uidev.id.version = 1;
+    }
+
+    if (testBit(evBits, EV_ABS)) {
+        ioctl(ufd, UI_SET_EVBIT, EV_ABS);
+        for (int code = 0; code < ABS_CNT && code < ABS_MAX; ++code) {
+            if (!testBit(absBits, code)) continue;
+            ioctl(ufd, UI_SET_ABSBIT, code);
+            uidev.absmin[code] = absInfo[code].minimum;
+            uidev.absmax[code] = absInfo[code].maximum;
+            uidev.absfuzz[code] = absInfo[code].fuzz;
+            uidev.absflat[code] = absInfo[code].flat;
+        }
+    }
+
+    if (write(ufd, &uidev, sizeof(uidev)) != static_cast<ssize_t>(sizeof(uidev))) {
+        LOGW("Failed to write uinput_user_dev: %s", strerror(errno));
+        close(ufd);
+        return -1;
+    }
+    if (ioctl(ufd, UI_DEV_CREATE) < 0) {
+        LOGW("UI_DEV_CREATE failed: %s", strerror(errno));
+        close(ufd);
+        return -1;
+    }
+    LOGI("Created filtered uinput proxy '%s' (Home/Guide blocked, homeCode=%d)", uidev.name, customHomeCode);
+    return ufd;
+}
+
+void destroyUinputDevice(int& ufd) {
+    if (ufd >= 0) {
+        ioctl(ufd, UI_DEV_DESTROY);
+        close(ufd);
+        ufd = -1;
+        LOGI("Destroyed filtered uinput proxy");
+    }
+}
+
+inline void writeUinputEvent(int ufd, uint16_t type, uint16_t code, int32_t value) {
+    if (ufd < 0) return;
+    struct input_event ev {};
+    ev.type = type;
+    ev.code = code;
+    ev.value = value;
+    ssize_t ignored = write(ufd, &ev, sizeof(ev));
+    (void)ignored;
+}
+
 float normalizeCentered(int val, const input_absinfo& info) {
     float minV = static_cast<float>(info.minimum);
     float maxV = static_cast<float>(info.maximum);
@@ -120,25 +240,67 @@ void pollLoop() {
     jmethodID midOnState = env->GetMethodID(listenerClass, "onEvdevGrabState", "(ZLjava/lang/String;)V");
 
     int fd = -1;
+    int uinputFd = -1;
+    bool activePassthrough = false;
+    bool fallbackReleasedGrab = false;
+    int64_t startDownMs = 0;
+    int activeStartCode = -1;
+
     std::string devName;
     input_absinfo absInfo[ABS_CNT] = {};
     float lastSentNorm[ABS_CNT] = {};
     int lastSentRaw[ABS_CNT] = {};
 
+    auto resetAxisCache = [&]() {
+        for (int c = 0; c < ABS_CNT; ++c) {
+            lastSentNorm[c] = 999.f;
+            lastSentRaw[c] = -999999;
+        }
+    };
+
+    auto exitPassthroughAndNotify = [&](bool notifyReclaim) {
+        if (uinputFd >= 0 && activeStartCode >= 0) {
+            // Release synthetic Start key before destroying virtual gamepad
+            writeUinputEvent(uinputFd, EV_KEY, static_cast<uint16_t>(activeStartCode), 0);
+            writeUinputEvent(uinputFd, EV_SYN, SYN_REPORT, 0);
+        }
+        destroyUinputDevice(uinputFd);
+        if (fallbackReleasedGrab && fd >= 0) {
+            ioctl(fd, EVIOCGRAB, 1);
+            fallbackReleasedGrab = false;
+        }
+        activePassthrough = false;
+        g_want_passthrough.store(false);
+        startDownMs = 0;
+        activeStartCode = -1;
+        resetAxisCache();
+
+        if (notifyReclaim) {
+            jstring jname = env->NewStringUTF(devName.c_str());
+            env->CallVoidMethod(g_listener_global, midOnState, JNI_TRUE, jname);
+            env->DeleteLocalRef(jname);
+            env->CallVoidMethod(g_listener_global, midOnRawKey,
+                                static_cast<jint>(RECLAIM_TRIGGER_CODE),
+                                static_cast<jint>(1));
+        }
+    };
+
     while (g_running.load()) {
         if (fd < 0) {
-            bool wantGrab = !g_passthrough.load();
-            fd = findAndOpenGamepad(devName, wantGrab);
+            fd = findAndOpenGamepad(devName, true);
             g_fd.store(fd);
             if (fd >= 0) {
                 memset(absInfo, 0, sizeof(absInfo));
                 for (int c = 0; c < ABS_CNT; ++c) {
                     ioctl(fd, EVIOCGABS(c), &absInfo[c]);
-                    lastSentNorm[c] = 999.f;
-                    lastSentRaw[c] = -999999;
                 }
+                resetAxisCache();
+                activePassthrough = false;
+                fallbackReleasedGrab = false;
+                startDownMs = 0;
+                activeStartCode = -1;
                 jstring jname = env->NewStringUTF(devName.c_str());
-                env->CallVoidMethod(g_listener_global, midOnState, wantGrab ? JNI_TRUE : JNI_FALSE, jname);
+                env->CallVoidMethod(g_listener_global, midOnState, JNI_TRUE, jname);
                 env->DeleteLocalRef(jname);
             } else {
                 for (int i = 0; i < 10 && g_running.load(); ++i) {
@@ -148,18 +310,53 @@ void pollLoop() {
             }
         }
 
+        // Reconcile passthrough state exclusively on the poll thread
+        bool wantPass = g_want_passthrough.load();
+        if (wantPass && !activePassthrough) {
+            startDownMs = 0;
+            activeStartCode = -1;
+            int homeCode = g_home_code.load();
+            uinputFd = createFilteredUinputDevice(fd, devName, absInfo, homeCode);
+            if (uinputFd >= 0) {
+                // Keep EVIOCGRAB = 1 on physical device so Home/Guide NEVER leaks to Android!
+                fallbackReleasedGrab = false;
+            } else {
+                // Graceful fallback if /dev/uinput is unavailable (e.g., non-root Shizuku)
+                LOGW("uinput unavailable, falling back to EVIOCGRAB release");
+                ioctl(fd, EVIOCGRAB, 0);
+                fallbackReleasedGrab = true;
+            }
+            activePassthrough = true;
+        } else if (!wantPass && activePassthrough) {
+            exitPassthroughAndNotify(false);
+        }
+
         struct pollfd pfd {};
         pfd.fd = fd;
         pfd.events = POLLIN;
-        int ret = poll(&pfd, 1, 100);
+        int ret = poll(&pfd, 1, 50);
         if (ret < 0) {
             if (errno == EINTR) continue;
             break;
         }
+
+        // Non-blocking Start long-press check even when no new input events arrive
+        if (activePassthrough && startDownMs > 0 && (nowMs() - startDownMs) >= START_LONG_PRESS_MS) {
+            LOGI("Start long-press (>= %lld ms) detected during handover -> reclaiming exclusive grab",
+                 static_cast<long long>(START_LONG_PRESS_MS));
+            exitPassthroughAndNotify(true);
+            continue;
+        }
+
         if (ret == 0) continue;
 
         if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
             LOGW("Gamepad disconnected: %s", devName.c_str());
+            destroyUinputDevice(uinputFd);
+            activePassthrough = false;
+            fallbackReleasedGrab = false;
+            startDownMs = 0;
+            activeStartCode = -1;
             ioctl(fd, EVIOCGRAB, 0);
             close(fd);
             fd = -1;
@@ -172,19 +369,38 @@ void pollLoop() {
 
         struct input_event ev {};
         while (read(fd, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
-            if (g_passthrough.load()) {
-                // In handover/passthrough mode: ignore all normal game inputs,
-                // ONLY monitor Xbox Home/Guide button to immediately reclaim exclusive grab.
-                if (ev.type == EV_KEY && ev.value == 1 && isHomeOrGuideKey(ev.code)) {
-                    LOGI("Home/Guide key (%d) detected during passthrough -> reclaiming exclusive grab", ev.code);
-                    ioctl(fd, EVIOCGRAB, 1);
-                    g_passthrough.store(false);
-                    jstring jname = env->NewStringUTF(devName.c_str());
-                    env->CallVoidMethod(g_listener_global, midOnState, JNI_TRUE, jname);
-                    env->DeleteLocalRef(jname);
-                    env->CallVoidMethod(g_listener_global, midOnRawKey,
-                                        static_cast<jint>(ev.code),
-                                        static_cast<jint>(1));
+            if (activePassthrough) {
+                int homeCode = g_home_code.load();
+                int startCode = g_start_code.load();
+
+                // 1) Home / Guide key: NEVER forward to uinput; press immediately reclaims exclusive grab
+                if (ev.type == EV_KEY && isHomeOrGuideKey(ev.code, homeCode)) {
+                    if (ev.value == 1) {
+                        LOGI("Home/Guide key (%d) detected during handover -> reclaiming exclusive grab", ev.code);
+                        exitPassthroughAndNotify(true);
+                    }
+                    continue;
+                }
+
+                // 2) Start key: forward normal press/release to uinput, while tracking long-press (>= 800ms)
+                if (ev.type == EV_KEY && isStartKey(ev.code, startCode)) {
+                    if (ev.value == 1) {
+                        if (startDownMs == 0) {
+                            startDownMs = nowMs();
+                            activeStartCode = ev.code;
+                        }
+                        writeUinputEvent(uinputFd, ev.type, ev.code, ev.value);
+                    } else if (ev.value == 0) {
+                        startDownMs = 0;
+                        activeStartCode = -1;
+                        writeUinputEvent(uinputFd, ev.type, ev.code, ev.value);
+                    }
+                    continue;
+                }
+
+                // 3) All other keys, axes, and SYN frames pass straight through to uinput virtual gamepad
+                if (uinputFd >= 0 && (ev.type == EV_KEY || ev.type == EV_ABS || ev.type == EV_SYN)) {
+                    writeUinputEvent(uinputFd, ev.type, ev.code, ev.value);
                 }
                 continue;
             }
@@ -218,13 +434,14 @@ void pollLoop() {
         }
     }
 
+    destroyUinputDevice(uinputFd);
     if (fd >= 0) {
         ioctl(fd, EVIOCGRAB, 0);
         close(fd);
         g_fd.store(-1);
         LOGI("Released EVIOCGRAB for %s", devName.c_str());
     }
-    g_passthrough.store(false);
+    g_want_passthrough.store(false);
 
     if (g_listener_global) {
         jstring jname = env->NewStringUTF("");
@@ -253,7 +470,7 @@ Java_com_tqhyg_vrlauncher_privileged_EvdevGamepadGrabber_nativeStart(
     if (g_vm == nullptr) {
         env->GetJavaVM(&g_vm);
     }
-    g_passthrough.store(false);
+    g_want_passthrough.store(false);
     g_listener_global = env->NewGlobalRef(listener);
     g_running.store(true);
     g_thread = std::thread(pollLoop);
@@ -262,15 +479,13 @@ Java_com_tqhyg_vrlauncher_privileged_EvdevGamepadGrabber_nativeStart(
 
 JNIEXPORT jboolean JNICALL
 Java_com_tqhyg_vrlauncher_privileged_EvdevGamepadGrabber_nativeSetPassthrough(
-    JNIEnv* /*env*/, jobject /*thiz*/, jboolean passthrough) {
+    JNIEnv* /*env*/, jobject /*thiz*/, jboolean passthrough, jint homeLinuxCode, jint startLinuxCode) {
+    if (homeLinuxCode > 0) g_home_code.store(static_cast<int>(homeLinuxCode));
+    if (startLinuxCode > 0) g_start_code.store(static_cast<int>(startLinuxCode));
     bool enablePass = (passthrough == JNI_TRUE);
-    g_passthrough.store(enablePass);
-    int fd = g_fd.load();
-    if (fd >= 0) {
-        int res = ioctl(fd, EVIOCGRAB, enablePass ? 0 : 1);
-        LOGI("nativeSetPassthrough(%d) ioctl(EVIOCGRAB) ret=%d", enablePass ? 1 : 0, res);
-        return (res == 0) ? JNI_TRUE : JNI_FALSE;
-    }
+    g_want_passthrough.store(enablePass);
+    LOGI("nativeSetPassthrough(%d, home=%d, start=%d)", enablePass ? 1 : 0,
+         g_home_code.load(), g_start_code.load());
     return JNI_TRUE;
 }
 
@@ -279,7 +494,7 @@ Java_com_tqhyg_vrlauncher_privileged_EvdevGamepadGrabber_nativeStop(
     JNIEnv* /*env*/, jobject /*thiz*/) {
     if (!g_running.load()) return;
     g_running.store(false);
-    g_passthrough.store(false);
+    g_want_passthrough.store(false);
     if (g_thread.joinable()) {
         g_thread.join();
     }

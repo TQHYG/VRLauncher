@@ -15,9 +15,9 @@ class EvdevGamepadGrabber {
         return runCatching { nativeStart(this) }.getOrDefault(false)
     }
 
-    fun setPassthrough(passthrough: Boolean): Boolean {
+    fun setPassthrough(passthrough: Boolean, homeLinuxCode: Int = 316, startLinuxCode: Int = 315): Boolean {
         if (!loaded) return false
-        return runCatching { nativeSetPassthrough(passthrough) }.getOrDefault(false)
+        return runCatching { nativeSetPassthrough(passthrough, homeLinuxCode, startLinuxCode) }.getOrDefault(false)
     }
 
     fun stop() {
@@ -42,11 +42,12 @@ class EvdevGamepadGrabber {
     }
 
     private external fun nativeStart(listener: EvdevGamepadGrabber): Boolean
-    private external fun nativeSetPassthrough(passthrough: Boolean): Boolean
+    private external fun nativeSetPassthrough(passthrough: Boolean, homeLinuxCode: Int, startLinuxCode: Int): Boolean
     private external fun nativeStop()
 
     companion object {
         private const val TAG = "EvdevGamepadGrabber"
+        const val RECLAIM_TRIGGER_CODE = -100
         val loaded: Boolean = try {
             System.loadLibrary("vrlauncher_evdev")
             true

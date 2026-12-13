@@ -9,6 +9,7 @@ import android.view.MotionEvent
 import com.tqhyg.vrlauncher.data.AppInfo
 import com.tqhyg.vrlauncher.data.ScrollMode
 import com.tqhyg.vrlauncher.data.VrPreferences
+import com.tqhyg.vrlauncher.privileged.EvdevGamepadGrabber
 import com.tqhyg.vrlauncher.privileged.PrivilegeManager
 import com.tqhyg.vrlauncher.vr.PanelManager
 import com.tqhyg.vrlauncher.vr.PanelType
@@ -61,6 +62,13 @@ class XboxInputController(
         panelManager.toggleControlCenter()
     }
 
+    // Fallback Start long-press (>= 800ms) during handover when evdev grab is unavailable
+    private val handoverStartReclaimRunnable = Runnable {
+        if (panelManager.gamepadHandoverActive) {
+            panelManager.exitGamepadHandover(true)
+        }
+    }
+
     // X long-press (>= 550ms on App Switcher => Close & Kill selected app)
     private var xDownTime: Long = 0L
     private var xLongPressTriggered: Boolean = false
@@ -81,9 +89,12 @@ class XboxInputController(
         if (value == 2) return
         val isDown = value == 1
 
-        // Xbox Home / Guide key (BTN_MODE=316, KEY_HOMEPAGE=172, KEY_HOME=102) reclaims handover immediately
+        // Native evdev reclaim (Home key press OR Start long-press >= 800ms)
         if (panelManager.gamepadHandoverActive) {
-            if (isDown && (linuxCode == 316 || linuxCode == 172 || linuxCode == 102)) {
+            val homeCode = mapping.getHomeLinuxCode()
+            if (isDown && (linuxCode == EvdevGamepadGrabber.RECLAIM_TRIGGER_CODE ||
+                    linuxCode == homeCode || linuxCode == 316 || linuxCode == 172 || linuxCode == 102)
+            ) {
                 mainHandler.post { panelManager.exitGamepadHandover(true) }
             }
             return
@@ -154,8 +165,13 @@ class XboxInputController(
     fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (panelManager.gamepadHandoverActive) {
             if (keyCode == KeyEvent.KEYCODE_BUTTON_MODE || keyCode == KeyEvent.KEYCODE_HOME) {
+                mainHandler.removeCallbacks(handoverStartReclaimRunnable)
                 panelManager.exitGamepadHandover(true)
                 return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_START && event.repeatCount == 0) {
+                mainHandler.removeCallbacks(handoverStartReclaimRunnable)
+                mainHandler.postDelayed(handoverStartReclaimRunnable, LONG_PRESS_HANDOVER_RECLAIM_MS)
             }
             if (isGamepadEvent(event) || isNavKey(keyCode)) {
                 val did = panelManager.gamepadHandoverDisplayId
@@ -193,6 +209,9 @@ class XboxInputController(
         if (panelManager.gamepadHandoverActive) {
             if (keyCode == KeyEvent.KEYCODE_BUTTON_MODE || keyCode == KeyEvent.KEYCODE_HOME) {
                 return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_START) {
+                mainHandler.removeCallbacks(handoverStartReclaimRunnable)
             }
             if (isGamepadEvent(event) || isNavKey(keyCode)) {
                 val did = panelManager.gamepadHandoverDisplayId
@@ -287,6 +306,7 @@ class XboxInputController(
         KeyEvent.KEYCODE_BUTTON_THUMBR -> GamepadAction.BTN_RS
         KeyEvent.KEYCODE_BUTTON_SELECT -> GamepadAction.BTN_SELECT
         KeyEvent.KEYCODE_BUTTON_START -> GamepadAction.BTN_START
+        KeyEvent.KEYCODE_BUTTON_MODE -> GamepadAction.BTN_HOME
         else -> null
     }
 
@@ -711,6 +731,7 @@ class XboxInputController(
     companion object {
         private const val DEADZONE = 0.16f
         private const val LONG_PRESS_START_MS = 500L
+        private const val LONG_PRESS_HANDOVER_RECLAIM_MS = 800L
         private const val LONG_PRESS_X_MS = 550L
     }
 }

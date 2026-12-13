@@ -37,7 +37,7 @@ interface IVrPrivilegedService {
 
     /** Exclusively grabs connected Bluetooth Xbox/gamepad /dev/input/event* via EVIOCGRAB (Root). */
     boolean startGamepadGrab(IGamepadCallback callback);
-    boolean setGamepadPassthrough(boolean passthrough);
+    boolean setGamepadPassthrough(boolean passthrough, int homeLinuxCode, int startLinuxCode);
     void stopGamepadGrab();
 
     /** Returns true if Android InputMethodManager currently reports an active soft keyboard request. */

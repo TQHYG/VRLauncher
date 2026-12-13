@@ -14,6 +14,7 @@ import com.tqhyg.vrlauncher.data.AppInfo
 import com.tqhyg.vrlauncher.data.AppRepository
 import com.tqhyg.vrlauncher.data.VrPreferences
 import com.tqhyg.vrlauncher.data.VrTheme
+import com.tqhyg.vrlauncher.input.GamepadMapping
 import com.tqhyg.vrlauncher.notification.VrNotificationListener
 import com.tqhyg.vrlauncher.privileged.PrivilegeManager
 import java.text.SimpleDateFormat
@@ -42,6 +43,7 @@ class PanelManager(
     private val onRefreshRateChanged: () -> Unit = {}
 ) {
     val builtinRenderer = BuiltinPanelRenderer(prefs, theme)
+    private val gamepadMapping = GamepadMapping(context)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -178,20 +180,24 @@ class PanelManager(
         showRadialWheel = false
         gamepadHandoverActive = true
         gamepadHandoverDisplayId = panel.displayId
+        val homeCode = gamepadMapping.getHomeLinuxCode()
+        val startCode = gamepadMapping.getStartLinuxCode()
         Thread {
-            runCatching { privilegeManager.service?.setGamepadPassthrough(true) }
+            runCatching { privilegeManager.service?.setGamepadPassthrough(true, homeCode, startCode) }
         }.start()
         topStatusBarPanel.needsCanvasRedraw = true
         bottomHintBarPanel.needsCanvasRedraw = true
-        showToast("手柄已移交至 ${panel.title}（按 Xbox 键恢复）")
+        showToast("手柄已移交至 ${panel.title}（按 Home 或长按 Start 恢复）")
     }
 
     fun exitGamepadHandover(showFeedback: Boolean = true) {
         if (!gamepadHandoverActive) return
         gamepadHandoverActive = false
         gamepadHandoverDisplayId = -1
+        val homeCode = gamepadMapping.getHomeLinuxCode()
+        val startCode = gamepadMapping.getStartLinuxCode()
         Thread {
-            runCatching { privilegeManager.service?.setGamepadPassthrough(false) }
+            runCatching { privilegeManager.service?.setGamepadPassthrough(false, homeCode, startCode) }
         }.start()
         topStatusBarPanel.needsCanvasRedraw = true
         bottomHintBarPanel.needsCanvasRedraw = true
@@ -963,7 +969,8 @@ class PanelManager(
         val back = if (prefs.xboxABackBConfirm) "A" else "B"
         if (gamepadHandoverActive) {
             return listOf(
-                BuiltinPanelRenderer.HintChip("Xbox 键", "恢复手柄控制")
+                BuiltinPanelRenderer.HintChip("Home 键", "恢复手柄控制"),
+                BuiltinPanelRenderer.HintChip("长按 Start", "恢复手柄控制")
             )
         }
         if (showRadialWheel) {

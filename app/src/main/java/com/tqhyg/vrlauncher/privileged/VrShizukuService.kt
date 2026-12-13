@@ -61,8 +61,8 @@ class VrShizukuService : IVrPrivilegedService.Stub {
     override fun startGamepadGrab(callback: IGamepadCallback?): Boolean =
         impl.startGamepadGrab(callback)
 
-    override fun setGamepadPassthrough(passthrough: Boolean): Boolean =
-        impl.setGamepadPassthrough(passthrough)
+    override fun setGamepadPassthrough(passthrough: Boolean, homeLinuxCode: Int, startLinuxCode: Int): Boolean =
+        impl.setGamepadPassthrough(passthrough, homeLinuxCode, startLinuxCode)
 
     override fun stopGamepadGrab() = impl.stopGamepadGrab()
 

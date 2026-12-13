@@ -358,8 +358,8 @@ class VrPrivilegedServiceImpl(private val context: Context?) : IVrPrivilegedServ
         return evdevGrabber.start(callback)
     }
 
-    override fun setGamepadPassthrough(passthrough: Boolean): Boolean {
-        return evdevGrabber.setPassthrough(passthrough)
+    override fun setGamepadPassthrough(passthrough: Boolean, homeLinuxCode: Int, startLinuxCode: Int): Boolean {
+        return evdevGrabber.setPassthrough(passthrough, homeLinuxCode, startLinuxCode)
     }
 
     override fun stopGamepadGrab() {
