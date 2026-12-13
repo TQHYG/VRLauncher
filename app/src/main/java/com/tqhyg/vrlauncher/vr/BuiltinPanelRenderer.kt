@@ -1028,6 +1028,7 @@ class BuiltinPanelRenderer(
         onVolumeStep: (Int) -> Unit,
         onToggleKeyboard: () -> Unit,
         onExitVr: () -> Unit,
+        onOpenNotification: (VrNotificationItem) -> Unit,
         onDismissNotification: (String) -> Unit,
         onClearAllNotifications: () -> Unit
     ) {
@@ -1036,11 +1037,12 @@ class BuiltinPanelRenderer(
         val regions = mutableListOf<ClickableRegion>()
         try {
             clearTranslucent(canvas, panel.widthPx, panel.heightPx, theme.panelBg)
+            val confirmKey = if (prefs.xboxABackBConfirm) "B" else "A"
             drawHeader(
                 canvas,
                 panel.widthPx,
                 "通知与控制中心",
-                if (vpnOn) "VPN 已连接  |  左侧通知 · 右侧音量滑条与快捷开关" else "左侧通知列表 · 右侧音量滑条与快捷开关"
+                if (vpnOn) "VPN 已连接  |  $confirmKey 打开通知 · X 删除通知" else "左侧通知（$confirmKey 打开 · X 删除） · 右侧音量与开关"
             )
 
             val selected = selectedIndexByPanel[panel.id] ?: 0
@@ -1075,8 +1077,8 @@ class BuiltinPanelRenderer(
                 notifications.forEachIndexed { nIdx, n ->
                     val rect = RectF(pad, ny, leftRight, ny + 88f)
                     val regIdx = regions.size
-                    regions.add(ClickableRegion("notif_${n.key}", rect, 0, 1 + nIdx, null) {
-                        onDismissNotification(n.key)
+                    regions.add(ClickableRegion("notif_${n.key}", rect, 0, 1 + nIdx, n) {
+                        onOpenNotification(n)
                     })
 
                     fillPaint.color = if (regIdx == selected) theme.accentSoftBg else theme.cardBg

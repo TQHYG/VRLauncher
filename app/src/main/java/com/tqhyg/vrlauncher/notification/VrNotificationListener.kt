@@ -1,6 +1,7 @@
 package com.tqhyg.vrlauncher.notification
 
 import android.app.Notification
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.provider.Settings
@@ -15,7 +16,9 @@ data class VrNotificationItem(
     val appName: String,
     val title: String,
     val text: String,
-    val postTime: Long
+    val postTime: Long,
+    val contentIntent: PendingIntent? = null,
+    val autoCancel: Boolean = true
 )
 
 class VrNotificationListener : NotificationListenerService() {
@@ -56,7 +59,9 @@ class VrNotificationListener : NotificationListenerService() {
                     appName = appLabel,
                     title = title.ifBlank { appLabel },
                     text = text,
-                    postTime = sbn.postTime
+                    postTime = sbn.postTime,
+                    contentIntent = sbn.notification.contentIntent,
+                    autoCancel = (sbn.notification.flags and Notification.FLAG_AUTO_CANCEL) != 0
                 )
             }
             .sortedByDescending { it.postTime }

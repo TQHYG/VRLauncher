@@ -1,5 +1,6 @@
 package com.tqhyg.vrlauncher.vr
 
+import android.app.PendingIntent
 import android.graphics.SurfaceTexture
 import android.view.Surface
 import com.tqhyg.vrlauncher.data.AppInfo
@@ -42,6 +43,10 @@ class VrPanel(
     /** Assigned VirtualDisplay ID for THIRD_PARTY_APP panels (-1 when not active or already reclaimed). */
     @Volatile
     var displayId: Int = -1
+
+    /** Optional notification PendingIntent to fire onto this panel's VirtualDisplay once created. */
+    @Volatile
+    var pendingNotificationIntent: PendingIntent? = null
 
     /** Current logical rotation of the VirtualDisplay (Surface.ROTATION_0..3). */
     @Volatile

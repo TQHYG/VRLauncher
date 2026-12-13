@@ -9,6 +9,7 @@ import android.view.MotionEvent
 import com.tqhyg.vrlauncher.data.AppInfo
 import com.tqhyg.vrlauncher.data.ScrollMode
 import com.tqhyg.vrlauncher.data.VrPreferences
+import com.tqhyg.vrlauncher.notification.VrNotificationItem
 import com.tqhyg.vrlauncher.privileged.EvdevGamepadGrabber
 import com.tqhyg.vrlauncher.privileged.PrivilegeManager
 import com.tqhyg.vrlauncher.vr.PanelManager
@@ -595,6 +596,13 @@ class XboxInputController(
             val target = panelManager.getFocusedPanel()
             if (target.type == PanelType.THIRD_PARTY_APP && target.displayId >= 0) {
                 injectKeyTap(target.displayId, KeyEvent.KEYCODE_DEL)
+            }
+            return
+        }
+        if (panelManager.showControlCenter) {
+            val notif = panelManager.builtinRenderer.getSelectedPayload(panelManager.controlCenterPanel.id) as? VrNotificationItem
+            if (notif != null) {
+                panelManager.dismissNotification(notif)
             }
             return
         }

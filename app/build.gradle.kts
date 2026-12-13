@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -10,8 +12,37 @@ val hasReleaseSigning = releaseStoreFile != null &&
     !System.getenv("SIGNING_KEY_ALIAS").isNullOrBlank() &&
     !System.getenv("SIGNING_KEY_PASSWORD").isNullOrBlank()
 
-val resolvedVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1
-val resolvedVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.1.0-mvp"
+// Load semantic base version and monotonic rolling versionCode offset from root version.properties
+val versionProps = Properties().apply {
+    val f = rootProject.file("version.properties")
+    if (f.exists()) {
+        f.inputStream().use { load(it) }
+    }
+}
+
+fun gitCommandOutput(vararg args: String, fallback: String): String = try {
+    val proc = ProcessBuilder(*args)
+        .directory(rootProject.projectDir)
+        .redirectErrorStream(true)
+        .start()
+    val out = proc.inputStream.bufferedReader().readText().trim()
+    if (proc.waitFor() == 0 && out.isNotBlank()) out else fallback
+} catch (_: Throwable) {
+    fallback
+}
+
+val baseMajor = versionProps.getProperty("VERSION_MAJOR", "1").trim()
+val baseMinor = versionProps.getProperty("VERSION_MINOR", "0").trim()
+val basePatch = versionProps.getProperty("VERSION_PATCH", "0").trim()
+val versionCodeOffset = versionProps.getProperty("VERSION_CODE_OFFSET", "100").trim().toIntOrNull() ?: 100
+
+val gitCommitCount = gitCommandOutput("git", "rev-list", "--count", "HEAD", fallback = "1").toIntOrNull() ?: 1
+val gitShortSha = gitCommandOutput("git", "rev-parse", "--short=7", "HEAD", fallback = "local")
+
+val resolvedVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull()
+    ?: (versionCodeOffset + gitCommitCount)
+val resolvedVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() }
+    ?: "$baseMajor.$baseMinor.$basePatch-r$gitCommitCount.$gitShortSha"
 
 android {
     namespace = "com.tqhyg.vrlauncher"

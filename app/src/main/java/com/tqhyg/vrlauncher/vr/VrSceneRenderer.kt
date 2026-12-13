@@ -28,7 +28,8 @@ class VrSceneRenderer(
     private val cardboard: CardboardNative,
     private val prefs: VrPreferences,
     private val panelManager: PanelManager,
-    private val inputController: XboxInputController
+    private val inputController: XboxInputController,
+    private val magYawCorrector: MagYawDriftCorrector? = null
 ) : GLSurfaceView.Renderer {
 
     private var screenWidth = 1920
@@ -180,6 +181,7 @@ class VrSceneRenderer(
                 Matrix.setIdentityM(headViewMat, 0)
                 followQuatInitialized = false
                 filteredHeadInitialized = false
+                magYawCorrector?.reset()
             }
             HeadFollowMode.FIXED -> {
                 followQuatInitialized = false
@@ -187,11 +189,13 @@ class VrSceneRenderer(
                     applyAdaptiveAntiJitterFilter(rawHeadQuat, dtSec)
                     GlUtils.quaternionToRotationMatrix(filteredHeadQuat, headRotMat)
                     System.arraycopy(headRotMat, 0, headViewMat, 0, 16)
+                    magYawCorrector?.applyToHeadViewMatrix(headViewMat, dtSec)
                 } else {
                     Matrix.setIdentityM(headViewMat, 0)
                 }
             }
             HeadFollowMode.SMOOTH_FOLLOW -> {
+                magYawCorrector?.reset()
                 if (cardboard.getHeadPose(headPos, rawHeadQuat)) {
                     applyAdaptiveAntiJitterFilter(rawHeadQuat, dtSec)
                     if (!followQuatInitialized) {

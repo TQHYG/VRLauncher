@@ -102,9 +102,11 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           TAG_NAME: ${{ inputs.tag_name }}
         run: |
+          source version.properties
           VERSION_NAME="${TAG_NAME#v}"
-          VERSION_CODE=$(git rev-list --count HEAD)
-          echo "Building versionName=$VERSION_NAME versionCode=$VERSION_CODE"
+          COMMIT_COUNT=$(git rev-list --count HEAD)
+          VERSION_CODE=$((VERSION_CODE_OFFSET + COMMIT_COUNT))
+          echo "Building release versionName=${VERSION_NAME} versionCode=${VERSION_CODE}"
           gradle :app:assembleRelease \
             -PversionName="$VERSION_NAME" \
             -PversionCode="$VERSION_CODE" \

@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout VRLauncher
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -57,7 +59,16 @@ jobs:
 
       - name: Assemble Debug & Release APKs
         run: |
-          gradle :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
+          source version.properties
+          COMMIT_COUNT=$(git rev-list --count HEAD)
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          VERSION_CODE=$((VERSION_CODE_OFFSET + COMMIT_COUNT))
+          VERSION_NAME="${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}-r${COMMIT_COUNT}.${SHORT_SHA}"
+          echo "Building rolling versionName=${VERSION_NAME} versionCode=${VERSION_CODE}"
+          gradle :app:assembleDebug :app:assembleRelease \
+            -PversionName="$VERSION_NAME" \
+            -PversionCode="$VERSION_CODE" \
+            --no-daemon --stacktrace
 
       - name: Rename APK outputs
         run: |

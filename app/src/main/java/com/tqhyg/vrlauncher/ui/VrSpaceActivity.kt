@@ -27,6 +27,7 @@ import com.tqhyg.vrlauncher.privileged.IGamepadCallback
 import com.tqhyg.vrlauncher.privileged.PrivilegeManager
 import com.tqhyg.vrlauncher.privileged.PrivilegeStatus
 import com.tqhyg.vrlauncher.vr.CardboardNative
+import com.tqhyg.vrlauncher.vr.MagYawDriftCorrector
 import com.tqhyg.vrlauncher.vr.PanelManager
 import com.tqhyg.vrlauncher.vr.VrSceneRenderer
 import com.tqhyg.vrlauncher.xposed.VrToastContract
@@ -40,6 +41,7 @@ class VrSpaceActivity : AppCompatActivity() {
     private lateinit var gamepadMapping: GamepadMapping
     private lateinit var privilegeManager: PrivilegeManager
     private lateinit var cardboard: CardboardNative
+    private lateinit var magYawCorrector: MagYawDriftCorrector
     private lateinit var panelManager: PanelManager
     private lateinit var inputController: XboxInputController
     private lateinit var glSurfaceView: GLSurfaceView
@@ -109,6 +111,7 @@ class VrSpaceActivity : AppCompatActivity() {
         privilegeManager = PrivilegeManager(this)
         cardboard = CardboardNative(this)
         cardboard.applyOpticsFromPrefs(prefs)
+        magYawCorrector = MagYawDriftCorrector(this)
 
         val supportedRates = DisplayRefreshHelper.getSupportedRefreshRates(this)
 
@@ -139,13 +142,16 @@ class VrSpaceActivity : AppCompatActivity() {
             mapping = gamepadMapping,
             privilegeManager = privilegeManager,
             panelManager = panelManager,
-            onRecenterView = { cardboard.recenter() }
+            onRecenterView = {
+                cardboard.recenter()
+                magYawCorrector.reset()
+            }
         )
 
         glSurfaceView = GLSurfaceView(this).apply {
             setEGLContextClientVersion(3)
             preserveEGLContextOnPause = true
-            setRenderer(VrSceneRenderer(cardboard, prefs, panelManager, inputController))
+            setRenderer(VrSceneRenderer(cardboard, prefs, panelManager, inputController, magYawCorrector))
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
             isFocusable = true
             isFocusableInTouchMode = true
@@ -171,14 +177,27 @@ class VrSpaceActivity : AppCompatActivity() {
         lifecycleScope.launch {
             privilegeManager.status.collect { status ->
                 panelManager.markAllBuiltinDirty()
-                if (status == PrivilegeStatus.CONNECTED_ROOT ||
-                    status == PrivilegeStatus.CONNECTED_SHIZUKU_ROOT ||
-                    status == PrivilegeStatus.CONNECTED_SHIZUKU_SHELL
-                ) {
-                    if (isVrForeground) {
-                        startExclusiveGamepadGrab()
-                        renewVrToastLeaseAsync()
+                when (status) {
+                    PrivilegeStatus.CONNECTED_ROOT,
+                    PrivilegeStatus.CONNECTED_SHIZUKU_ROOT,
+                    PrivilegeStatus.CONNECTED_SHIZUKU_SHELL -> {
+                        if (isVrForeground) {
+                            startExclusiveGamepadGrab()
+                            renewVrToastLeaseAsync()
+                        }
                     }
+                    PrivilegeStatus.DISCONNECTED -> {
+                        inputController.evdevGrabActive = false
+                        panelManager.onPrivilegedServiceLost()
+                    }
+                    else -> {}
+                }
+            }
+        }
+        lifecycleScope.launch {
+            privilegeManager.reconnectCount.collect { count ->
+                if (count > 0 && isVrForeground) {
+                    panelManager.showToast("特权服务已自动重启恢复")
                 }
             }
         }
@@ -271,6 +290,7 @@ class VrSpaceActivity : AppCompatActivity() {
         cardboard.applyOpticsFromPrefs(prefs)
         applyWindowBrightness(prefs.vrBrightnessPct)
         cardboard.resume()
+        magYawCorrector.start()
         glSurfaceView.onResume()
         if (privilegeManager.service != null) {
             startExclusiveGamepadGrab()
@@ -294,6 +314,7 @@ class VrSpaceActivity : AppCompatActivity() {
         panelManager.exitGamepadHandover(false)
         stopExclusiveGamepadGrab()
         glSurfaceView.onPause()
+        magYawCorrector.stop()
         cardboard.pause()
         super.onPause()
     }
@@ -304,6 +325,7 @@ class VrSpaceActivity : AppCompatActivity() {
         clearVrToastLeaseAsync()
         unregisterVrToastReceiver()
         stopExclusiveGamepadGrab()
+        magYawCorrector.stop()
         panelManager.releaseAllOnExit()
         cardboard.destroy()
         super.onDestroy()

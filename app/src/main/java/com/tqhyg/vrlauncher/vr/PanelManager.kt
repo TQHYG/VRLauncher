@@ -1,7 +1,10 @@
 package com.tqhyg.vrlauncher.vr
 
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.Context
 import android.media.AudioManager
+import android.os.Build
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
@@ -15,6 +18,7 @@ import com.tqhyg.vrlauncher.data.AppRepository
 import com.tqhyg.vrlauncher.data.VrPreferences
 import com.tqhyg.vrlauncher.data.VrTheme
 import com.tqhyg.vrlauncher.input.GamepadMapping
+import com.tqhyg.vrlauncher.notification.VrNotificationItem
 import com.tqhyg.vrlauncher.notification.VrNotificationListener
 import com.tqhyg.vrlauncher.privileged.PrivilegeManager
 import java.text.SimpleDateFormat
@@ -204,6 +208,30 @@ class PanelManager(
         if (showFeedback) {
             showToast("已恢复手柄控制")
         }
+    }
+
+    /** Called when the privileged service disconnects unexpectedly so stale VirtualDisplays & grab state reset cleanly. */
+    fun onPrivilegedServiceLost() {
+        gamepadGrabbed = false
+        if (gamepadHandoverActive) {
+            gamepadHandoverActive = false
+            gamepadHandoverDisplayId = -1
+        }
+        var invalidated = false
+        for (p in thirdPartyPanels) {
+            if (p.displayId >= 0) {
+                p.displayId = -1
+                p.isSelfExited = true
+                p.isParked = false
+                invalidated = true
+            }
+        }
+        if (invalidated) {
+            appSwitcherPanel.needsCanvasRedraw = true
+            appListPanel.needsCanvasRedraw = true
+        }
+        topStatusBarPanel.needsCanvasRedraw = true
+        bottomHintBarPanel.needsCanvasRedraw = true
     }
 
     @Volatile
@@ -525,6 +553,107 @@ class PanelManager(
         }.start()
     }
 
+    fun dismissNotification(item: VrNotificationItem) {
+        VrNotificationListener.dismiss(item.key)
+        controlCenterPanel.needsCanvasRedraw = true
+    }
+
+    fun openNotification(item: VrNotificationItem) {
+        showControlCenter = false
+        controlCenterPanel.needsCanvasRedraw = true
+        bottomHintBarPanel.needsCanvasRedraw = true
+
+        val app = resolveAppInfoForPackage(item.packageName, item.appName)
+        if (app == null) {
+            showToast("无法打开 ${item.appName}")
+            return
+        }
+
+        val existing = thirdPartyPanels.firstOrNull { it.appInfo?.packageName == app.packageName }
+        if (existing != null && !existing.isSelfExited && existing.displayId >= 0) {
+            overviewMode = false
+            focusPanel(existing)
+            val did = existing.displayId
+            Thread {
+                val sent = sendPendingIntentOnDisplay(item.contentIntent, did)
+                if (!sent) {
+                    runCatching {
+                        privilegeManager.service?.launchAppOnDisplay(app.packageName, app.activityName, did)
+                    }
+                }
+            }.start()
+        } else if (existing != null) {
+            existing.pendingNotificationIntent = item.contentIntent
+            relaunchSelfExitedPanel(existing)
+        } else {
+            enforceConcurrencyLimit(reservingOneSlot = true)
+            val (w, h) = prefs.resolveAppDisplaySize(app)
+            val dpi = prefs.resolveAppDpi(app)
+            val fps = prefs.resolveAppRefreshRateHz(app, activeHostRefreshRateHz)
+            val panel = VrPanel(
+                id = "app_${app.packageName}_${System.currentTimeMillis()}",
+                type = PanelType.THIRD_PARTY_APP,
+                title = app.label,
+                widthPx = w,
+                heightPx = h,
+                appInfo = app,
+                targetDpi = dpi,
+                targetRefreshRateHz = fps
+            ).apply {
+                pendingNotificationIntent = item.contentIntent
+            }
+            thirdPartyPanels.add(panel)
+            pendingGlInitPanels.add(panel)
+            overviewMode = false
+            focusedPanelId = panel.id
+            appListPanel.needsCanvasRedraw = true
+            appSwitcherPanel.needsCanvasRedraw = true
+            topStatusBarPanel.needsCanvasRedraw = true
+            bottomHintBarPanel.needsCanvasRedraw = true
+            updateLayoutTargets()
+        }
+
+        if (item.autoCancel) {
+            VrNotificationListener.dismiss(item.key)
+        }
+    }
+
+    private fun resolveAppInfoForPackage(packageName: String, fallbackLabel: String): AppInfo? {
+        installedApps.firstOrNull { it.packageName == packageName }?.let { return it }
+        val pm = context.packageManager
+        val launchIntent = pm.getLaunchIntentForPackage(packageName)
+        val activityName = launchIntent?.component?.className.orEmpty()
+        val label = runCatching {
+            pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
+        }.getOrDefault(fallbackLabel.ifBlank { packageName })
+        val firstChar = label.firstOrNull()?.uppercaseChar() ?: '#'
+        return AppInfo(
+            label = label,
+            packageName = packageName,
+            activityName = activityName,
+            icon = null,
+            initialLetter = if (firstChar in 'A'..'Z') firstChar else '#'
+        )
+    }
+
+    private fun sendPendingIntentOnDisplay(intent: PendingIntent?, displayId: Int): Boolean {
+        if (intent == null || displayId < 0) return false
+        return runCatching {
+            val opts = ActivityOptions.makeBasic().apply {
+                launchDisplayId = displayId
+                if (Build.VERSION.SDK_INT >= 34) {
+                    setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                }
+            }
+            intent.send(context, 0, null, null, null, null, opts.toBundle())
+            true
+        }.onFailure {
+            Log.w(TAG, "PendingIntent launch on display $displayId failed: ${it.message}")
+        }.getOrDefault(false)
+    }
+
     fun launchOrFocusApp(app: AppInfo) {
         val existing = thirdPartyPanels.firstOrNull { it.appInfo?.packageName == app.packageName }
         if (existing != null) {
@@ -695,9 +824,17 @@ class PanelManager(
                     panel.launchTimeMs = System.currentTimeMillis()
                     panel.emptyActivityChecks = 0
                     runCatching { svc.setDisplayImePolicy(displayId, prefs.imeDisplayPolicy) }
-                    val launched = runCatching {
-                        svc.launchAppOnDisplay(app.packageName, app.activityName, displayId)
-                    }.getOrDefault(false)
+                    val pendingNotif = panel.pendingNotificationIntent
+                    panel.pendingNotificationIntent = null
+                    var launched = false
+                    if (pendingNotif != null) {
+                        launched = sendPendingIntentOnDisplay(pendingNotif, displayId)
+                    }
+                    if (!launched && app.activityName.isNotBlank()) {
+                        launched = runCatching {
+                            svc.launchAppOnDisplay(app.packageName, app.activityName, displayId)
+                        }.getOrDefault(false)
+                    }
                     if (!launched) {
                         showToast("启动 ${app.label} 失败")
                     }
@@ -878,6 +1015,7 @@ class PanelManager(
                 onVolumeStep = { delta -> adjustMediaVolumeByPercent(delta) },
                 onToggleKeyboard = { toggleSoftKeyboard() },
                 onExitVr = onExitVr,
+                onOpenNotification = { item -> openNotification(item) },
                 onDismissNotification = { key ->
                     VrNotificationListener.dismiss(key)
                     controlCenterPanel.needsCanvasRedraw = true
@@ -1049,9 +1187,9 @@ class PanelManager(
             )
             PanelType.CONTROL_CENTER -> listOf(
                 BuiltinPanelRenderer.HintChip("D-PAD", "选通知/滑音量"),
-                BuiltinPanelRenderer.HintChip(confirm, "切换/清通知"),
-                BuiltinPanelRenderer.HintChip(back, "隐藏"),
-                BuiltinPanelRenderer.HintChip("LT", "轮盘")
+                BuiltinPanelRenderer.HintChip(confirm, "打开通知/切换"),
+                BuiltinPanelRenderer.HintChip("X", "删除通知"),
+                BuiltinPanelRenderer.HintChip(back, "隐藏")
             )
             else -> listOf(
                 BuiltinPanelRenderer.HintChip("LB/RB", "切面板"),
